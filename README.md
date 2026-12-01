@@ -92,6 +92,24 @@ Em Wayland puro não há atalho global nem captura de tela pelo X11. Nesse caso,
 
 Para trocar o atalho ou a pasta de saída, edite `HOTKEY` e `SAVE_DIR` no topo de [`overdraw.py`](overdraw.py). Os PNGs vão para `~/Pictures/Overdraw` por padrão.
 
+## Sempre ativo
+
+Para o Overdraw abrir sozinho e ficar esperando o `F8`:
+
+```bash
+./install.sh
+```
+
+```powershell
+install.bat
+```
+
+No Linux vira um serviço de usuário do systemd: inicia com a sessão gráfica e reinicia se cair (`systemctl --user status overdraw`). Em Wayland, abra e feche com `systemctl --user kill -s USR1 overdraw`.
+
+No Windows cria um atalho na pasta Inicializar e abre ao entrar na sessão. Não é um serviço do sistema porque serviços não enxergam a área de trabalho nem recebem atalhos globais.
+
+Para remover, use `./uninstall.sh` ou `uninstall.bat`.
+
 ## Mapa do projeto
 
 ```text
@@ -99,6 +117,10 @@ overdraw/
 ├── overdraw.py        Aplicativo completo (atalho, ferramentas e salvamento)
 ├── start.bat          Abrir no Windows sem janela de console
 ├── start.sh           Abrir no Linux em segundo plano
+├── install.sh         Instala como serviço de usuário (Linux)
+├── uninstall.sh       Remove o serviço (Linux)
+├── install.bat        Abre ao entrar no Windows
+├── uninstall.bat      Remove da inicialização (Windows)
 ├── docs/img/          Prints usados neste README
 ├── requirements.txt   Pillow (e python-xlib no Linux)
 └── README.md          Apresentação e guia
