@@ -1,7 +1,7 @@
 """
-Quadro - ferramenta de desenho sobre a tela, estilo Excalidraw.
+Overdraw - ferramenta de desenho sobre a tela, estilo Excalidraw.
 
-Aperte o atalho global (padrao F8) para abrir/fechar o quadro.
+Aperte o atalho global (padrao F8) para abrir/fechar o Overdraw.
 Ao abrir, a tela atual e capturada e voce desenha por cima dela.
 Pela barra lateral voce pode trocar o fundo por uma cor lisa.
 
@@ -25,7 +25,7 @@ UI_FONT = "Segoe UI" if IS_WIN else "DejaVu Sans"
 
 # ----------------------------------------------------------------- config
 HOTKEY = "F8"  # exemplos: "F8", "ctrl+shift+d", "ctrl+alt+q"
-SAVE_DIR = os.path.join(os.path.expanduser("~"), "Pictures", "Quadro")
+SAVE_DIR = os.path.join(os.path.expanduser("~"), "Pictures", "Overdraw")
 
 COLORS = ["#e03131", "#f08c00", "#fcc419", "#2f9e44",
           "#1971c2", "#9c36b5", "#ffffff", "#1e1e1e"]
@@ -200,7 +200,7 @@ def _start_hotkey_x11(q, ok_event, result):
 
 
 # ----------------------------------------------------------------- app
-class Quadro:
+class Overdraw:
     def __init__(self, root):
         self.root = root
         self.q = queue.Queue()
@@ -457,7 +457,7 @@ class Quadro:
     def with_dialog(self, fn):
         self.root.attributes("-topmost", False)
         if not IS_WIN:
-            # no X11 o dialogo do Tk abre atras da janela sem borda: desce o quadro
+            # no X11 o dialogo do Tk abre atras da janela sem borda: desce a janela do Overdraw
             self.root.lower()
         try:
             return fn()
@@ -842,7 +842,7 @@ class Quadro:
         if was_visible:
             self.side.place(x=12, rely=0.5, anchor="w")
         os.makedirs(SAVE_DIR, exist_ok=True)
-        path = os.path.join(SAVE_DIR, time.strftime("quadro_%Y%m%d_%H%M%S.png"))
+        path = os.path.join(SAVE_DIR, time.strftime("overdraw_%Y%m%d_%H%M%S.png"))
         img.save(path)
         self.toast(f"Salvo em {path}")
 
@@ -856,14 +856,14 @@ def main():
             ctypes.windll.user32.SetProcessDPIAware()
 
     root = tk.Tk()
-    root.title("Quadro")
-    app = Quadro(root)
+    root.title("Overdraw")
+    app = Overdraw(root)
 
     ok_event, result = threading.Event(), {}
     try:
         start_hotkey_thread(app.q, ok_event, result)
     except ValueError as err:
-        messagebox.showerror("Quadro", f"Atalho inválido: {err}")
+        messagebox.showerror("Overdraw", f"Atalho inválido: {err}")
         return
     ok_event.wait(2)
     if not result.get("ok"):
@@ -871,9 +871,9 @@ def main():
         if result.get("erro"):
             aviso += f"\n{result['erro']}"
         else:
-            aviso += "\nEle já está em uso (talvez o Quadro já esteja aberto)."
+            aviso += "\nEle já está em uso (talvez o Overdraw já esteja aberto)."
         if IS_WIN:
-            messagebox.showerror("Quadro", aviso)
+            messagebox.showerror("Overdraw", aviso)
         else:
             print(aviso, file=sys.stderr)
         return
