@@ -6,6 +6,11 @@
 
 Ferramenta de anotações estilo Excalidraw para Windows e Linux: aperte F8, a tela é congelada e você desenha em cima, sem abrir outro programa.
 
+![Python](https://img.shields.io/badge/Python-3776AB?style=flat-square&logo=python&logoColor=white)
+![Tkinter](https://img.shields.io/badge/Tkinter-FF6F00?style=flat-square)
+![Windows](https://img.shields.io/badge/Windows-0078D6?style=flat-square&logo=windows&logoColor=white)
+![Linux](https://img.shields.io/badge/Linux-FCC624?style=flat-square&logo=linux&logoColor=black)
+
 [Funcionalidades](#funcionalidades) · [Como funciona](#como-funciona) · [Desenvolvimento](#desenvolvimento-local)
 
 ![Overdraw: desenhe por cima da sua tela](docs/img/banner.png)
