@@ -4,10 +4,14 @@ Quadro - ferramenta de desenho sobre a tela, estilo Excalidraw.
 Aperte o atalho global (padrao F8) para abrir/fechar o quadro.
 Ao abrir, a tela atual e capturada e voce desenha por cima dela.
 Pela barra lateral voce pode trocar o fundo por uma cor lisa.
+
+Funciona no Windows e no Linux (X11). No Linux, sem atalho global
+(Wayland puro), envie SIGUSR1 ao processo: kill -USR1 <pid>.
 """
 import ctypes
 import os
 import queue
+import signal
 import sys
 import threading
 import time
@@ -15,6 +19,9 @@ import tkinter as tk
 from tkinter import colorchooser, font as tkfont, messagebox
 
 from PIL import ImageGrab, ImageTk
+
+IS_WIN = sys.platform == "win32"
+UI_FONT = "Segoe UI" if IS_WIN else "DejaVu Sans"
 
 # ----------------------------------------------------------------- config
 HOTKEY = "F8"  # exemplos: "F8", "ctrl+shift+d", "ctrl+alt+q"
@@ -56,6 +63,30 @@ PANEL_FG = "#f1f1f4"
 # ----------------------------------------------------------------- monitor
 def active_monitor_rect():
     """Retorna (x0, y0, x1, y1) do monitor onde o mouse esta."""
+    return _monitor_win() if IS_WIN else _monitor_x11()
+
+
+def _monitor_x11():
+    from Xlib import display
+    d = display.Display()
+    try:
+        root = d.screen().root
+        ptr = root.query_pointer()
+        try:
+            mons = root.xrandr_get_monitors().monitors
+        except Exception:
+            mons = []
+        for m in mons:
+            if m.x <= ptr.root_x < m.x + m.width_in_pixels and \
+                    m.y <= ptr.root_y < m.y + m.height_in_pixels:
+                return m.x, m.y, m.x + m.width_in_pixels, m.y + m.height_in_pixels
+        geo = d.screen()
+        return 0, 0, geo.width_in_pixels, geo.height_in_pixels
+    finally:
+        d.close()
+
+
+def _monitor_win():
     from ctypes import wintypes
     user32 = ctypes.windll.user32
 
@@ -93,7 +124,28 @@ def parse_hotkey(text):
     return mod, vk
 
 
+def parse_hotkey_x11(text):
+    from Xlib import X, XK
+    mods = {"alt": X.Mod1Mask, "ctrl": X.ControlMask, "shift": X.ShiftMask, "win": X.Mod4Mask}
+    mod, sym = 0, None
+    for part in text.lower().replace(" ", "").split("+"):
+        if part in mods:
+            mod |= mods[part]
+        elif part.startswith("f") and part[1:].isdigit():
+            sym = XK.string_to_keysym("F" + part[1:])
+        elif len(part) == 1:
+            sym = XK.string_to_keysym(part)
+        else:
+            raise ValueError(f"Tecla desconhecida: {part}")
+    if not sym:
+        raise ValueError("Atalho sem tecla principal")
+    return mod, sym
+
+
 def start_hotkey_thread(q, ok_event, result):
+    if not IS_WIN:
+        return _start_hotkey_x11(q, ok_event, result)
+
     def run():
         user32 = ctypes.windll.user32
         mod, vk = parse_hotkey(HOTKEY)
@@ -105,6 +157,44 @@ def start_hotkey_thread(q, ok_event, result):
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
             if msg.message == 0x0312:  # WM_HOTKEY
                 q.put("toggle")
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _start_hotkey_x11(q, ok_event, result):
+    def run():
+        try:
+            from Xlib import X, display, error
+            d = display.Display()
+            root = d.screen().root
+            mod, sym = parse_hotkey_x11(HOTKEY)
+            code = d.keysym_to_keycode(sym)
+            if not code:
+                raise ValueError("tecla inexistente neste teclado")
+            catch = error.CatchError(error.BadAccess)
+            # CapsLock e NumLock mudam a mascara; registra todas as combinacoes
+            for extra in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):
+                root.grab_key(code, mod | extra, True, X.GrabModeAsync, X.GrabModeAsync,
+                              onerror=catch)
+            d.sync()
+            result["ok"] = catch.get_error() is None
+        except Exception as err:
+            result["ok"] = False
+            result["erro"] = str(err)
+        ok_event.set()
+        if not result["ok"]:
+            return
+        soltou_em = None
+        while True:
+            ev = d.next_event()
+            if ev.type == X.KeyRelease:
+                soltou_em = ev.time
+            elif ev.type == X.KeyPress:
+                # tecla segurada: o X manda soltar+apertar com o mesmo carimbo de tempo
+                repeticao = ev.time == soltou_em
+                soltou_em = None
+                if not repeticao:
+                    q.put("toggle")
 
     threading.Thread(target=run, daemon=True).start()
 
@@ -158,12 +248,12 @@ class Quadro:
             b = tk.Button(parent, text=text, command=cmd, bg=PANEL_BTN, fg=PANEL_FG,
                           activebackground=PANEL_ACTIVE, activeforeground="white",
                           relief="flat", bd=0, padx=6, pady=4, anchor="w",
-                          font=("Segoe UI", 10), cursor="hand2", takefocus=0, **kw)
+                          font=(UI_FONT, 10), cursor="hand2", takefocus=0, **kw)
             return b
 
         def label(text):
             tk.Label(self.side, text=text, bg=PANEL, fg="#9a9aa8",
-                     font=("Segoe UI", 8, "bold"), anchor="w").pack(fill="x", pady=(8, 2))
+                     font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(8, 2))
 
         self.tool_btns = {}
         for tid, name, key in TOOLS:
@@ -185,7 +275,7 @@ class Quadro:
         more.grid(row=0, column=4, rowspan=2, padx=2)
 
         self.size_lbl = tk.Label(self.side, text="", bg=PANEL, fg="#9a9aa8",
-                                 font=("Segoe UI", 8, "bold"), anchor="w")
+                                 font=(UI_FONT, 8, "bold"), anchor="w")
         self.size_lbl.pack(fill="x", pady=(8, 2))
         row = tk.Frame(self.side, bg=PANEL)
         row.pack(fill="x")
@@ -223,7 +313,7 @@ class Quadro:
         tk.Label(self.side, text="Tab: esconder barra   Ctrl+Z/Y: desfazer/refazer\n"
                                  "Shift: proporção perfeita   Del: apagar seleção\n"
                                  "Ctrl+scroll: tamanho da ferramenta / seleção",
-                 bg=PANEL, fg="#7d7d8c", font=("Segoe UI", 8), justify="left"
+                 bg=PANEL, fg="#7d7d8c", font=(UI_FONT, 8), justify="left"
                  ).pack(fill="x", pady=(8, 0))
         self.refresh_ui()
 
@@ -273,7 +363,9 @@ class Quadro:
 
     # ------------------------------------------------------------ ctrl+scroll
     def on_ctrl_wheel(self, e):
-        steps = 1 if e.delta > 0 else -1
+        return self.on_ctrl_wheel_steps(1 if e.delta > 0 else -1)
+
+    def on_ctrl_wheel_steps(self, steps):
         if self.tool == "select" and self.selected and self.canvas.type(self.selected):
             self.resize_selected(steps)
             return "break"
@@ -287,7 +379,7 @@ class Quadro:
     def resize_text_widget(self, size):
         x, y, _, color = self.text_pos
         self.text_pos = (x, y, size, color)
-        self.text_widget.configure(font=("Segoe UI", size))
+        self.text_widget.configure(font=(UI_FONT, size))
 
     def resize_selected(self, steps):
         i = self.selected
@@ -329,7 +421,7 @@ class Quadro:
         w = self.width
         if self.tool == "text":
             c.create_text(px + 14, py, text="Aa", fill=self.color, anchor="w",
-                          font=("Segoe UI", w), tags="preview")
+                          font=(UI_FONT, w), tags="preview")
         else:
             r = max(w / 2, 1)
             c.create_oval(px - r, py - r, px + r, py + r, tags="preview",
@@ -349,7 +441,7 @@ class Quadro:
             px = c.winfo_pointerx() - c.winfo_rootx()
             py = c.winfo_pointery() - c.winfo_rooty()
         c.create_text(px + 16, py + 22, text=msg, anchor="nw", fill="white",
-                      font=("Segoe UI", 10, "bold"), tags=("sizelbl", "sizelbl_t"))
+                      font=(UI_FONT, 10, "bold"), tags=("sizelbl", "sizelbl_t"))
         bx = c.bbox("sizelbl_t")
         c.create_rectangle(bx[0] - 6, bx[1] - 3, bx[2] + 6, bx[3] + 3, fill="#232329",
                            outline="", tags="sizelbl")
@@ -364,11 +456,19 @@ class Quadro:
 
     def with_dialog(self, fn):
         self.root.attributes("-topmost", False)
+        if not IS_WIN:
+            # no X11 o dialogo do Tk abre atras da janela sem borda: desce o quadro
+            self.root.lower()
         try:
             return fn()
         finally:
             self.root.attributes("-topmost", True)
-            self.root.focus_force()
+            if not IS_WIN:
+                self.root.lift()
+                self.root.focus_force()
+                self.root.after(60, self.focus_x11)
+            else:
+                self.root.focus_force()
 
     def pick_color(self):
         c = self.with_dialog(lambda: colorchooser.askcolor(color=self.color, parent=self.root)[1])
@@ -434,11 +534,30 @@ class Quadro:
         self.root.deiconify()
         self.root.update_idletasks()
         # garante a posicao exata em pixels fisicos (multi-monitor / DPI)
-        hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
-        ctypes.windll.user32.SetWindowPos(hwnd, -1, x0, y0, w, h, 0x0040)  # HWND_TOPMOST, SHOWWINDOW
+        if IS_WIN:
+            hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
+            ctypes.windll.user32.SetWindowPos(hwnd, -1, x0, y0, w, h, 0x0040)  # HWND_TOPMOST, SHOWWINDOW
         self.root.update()
         self.root.focus_force()
         self.canvas.focus_set()
+        if not IS_WIN:
+            self.root.after(60, self.focus_x11)
+
+    def focus_x11(self):
+        """Janela sem borda nao recebe foco do gerenciador de janelas no X11:
+        pede o foco do teclado direto ao servidor."""
+        try:
+            from Xlib import X, display
+            d = display.Display()
+            try:
+                win = d.create_resource_object("window", self.root.winfo_id())
+                win.set_input_focus(X.RevertToParent, X.CurrentTime)
+                d.sync()
+            finally:
+                d.close()
+            self.canvas.focus_set()
+        except Exception:
+            self.log_error()
 
     def hide(self):
         self.commit_text()
@@ -450,7 +569,7 @@ class Quadro:
 
     def toast(self, msg):
         lb = tk.Label(self.canvas, text=msg, bg="#2f9e44", fg="white",
-                      font=("Segoe UI", 11, "bold"), padx=14, pady=8)
+                      font=(UI_FONT, 11, "bold"), padx=14, pady=8)
         lb.place(relx=0.5, y=24, anchor="n")
         self.root.after(2500, lb.destroy)
 
@@ -471,9 +590,12 @@ class Quadro:
         r.bind("<Tab>", lambda e: self.toggle_sidebar() or "break")
         r.bind("<Key>", self.on_key)
         r.bind("<Control-MouseWheel>", self.on_ctrl_wheel)
+        if not IS_WIN:  # X11 manda a roda como botoes 4 e 5
+            r.bind("<Control-Button-4>", lambda e: self.on_ctrl_wheel_steps(1))
+            r.bind("<Control-Button-5>", lambda e: self.on_ctrl_wheel_steps(-1))
 
     def on_key(self, e):
-        if self.text_widget is not None or e.state & 0x4 or e.state & 0x20000:
+        if self.text_widget is not None or e.state & 0x4 or e.state & (0x20000 if IS_WIN else 0x8):
             return
         for tid, _, key in TOOLS:
             if e.keysym.lower() == key:
@@ -634,7 +756,7 @@ class Quadro:
     def start_text(self, x, y):
         size = self.width
         dark = self.color.lower() in ("#ffffff", "#fcc419")
-        w = tk.Text(self.canvas, width=14, height=1, font=("Segoe UI", size), wrap="none",
+        w = tk.Text(self.canvas, width=14, height=1, font=(UI_FONT, size), wrap="none",
                     fg=self.color, bg="#1e1e1e" if dark else "#ffffff",
                     insertbackground=self.color, relief="solid", bd=1, undo=True)
         self.text_widget = w
@@ -663,7 +785,7 @@ class Quadro:
         w.destroy()
         if txt:
             self.add("text", [x + 4, y + 2], text=txt, fill=color, anchor="nw",
-                     font=("Segoe UI", size))
+                     font=(UI_FONT, size))
             self.checkpoint()
         self.canvas.focus_set()
 
@@ -726,11 +848,12 @@ class Quadro:
 
 
 def main():
-    ctypes.wintypes = __import__("ctypes.wintypes").wintypes
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
-    except Exception:
-        ctypes.windll.user32.SetProcessDPIAware()
+    if IS_WIN:
+        ctypes.wintypes = __import__("ctypes.wintypes").wintypes
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            ctypes.windll.user32.SetProcessDPIAware()
 
     root = tk.Tk()
     root.title("Quadro")
@@ -744,9 +867,18 @@ def main():
         return
     ok_event.wait(2)
     if not result.get("ok"):
-        messagebox.showerror("Quadro", f"Não consegui registrar o atalho {HOTKEY}.\n"
-                                       "Ele já está em uso (talvez o Quadro já esteja aberto).")
+        aviso = f"Não consegui registrar o atalho {HOTKEY}."
+        if result.get("erro"):
+            aviso += f"\n{result['erro']}"
+        else:
+            aviso += "\nEle já está em uso (talvez o Quadro já esteja aberto)."
+        if IS_WIN:
+            messagebox.showerror("Quadro", aviso)
+        else:
+            print(aviso, file=sys.stderr)
         return
+    if not IS_WIN:
+        signal.signal(signal.SIGUSR1, lambda *_: app.q.put("toggle"))
     if "--show" in sys.argv:
         app.show()
     root.mainloop()
