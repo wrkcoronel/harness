@@ -20,7 +20,7 @@ from tkinter import colorchooser, font as tkfont, messagebox
 
 from PIL import ImageGrab, ImageTk
 
-VERSION = "1.0"  # mesma versao do scripts/overdraw.iss e da tag da release no GitHub
+VERSION = "1.1.0"  # mesma versao do scripts/overdraw.iss e da tag da release no GitHub
 REPO = "wrkcoronel/overdraw"
 UI_FONT = "Segoe UI"
 
