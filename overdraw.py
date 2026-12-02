@@ -30,7 +30,6 @@ SAVE_DIR = os.path.join(os.path.expanduser("~"), "Pictures", "Overdraw")
 
 COLORS = ["#e03131", "#f08c00", "#fcc419", "#2f9e44",
           "#1971c2", "#9c36b5", "#ffffff", "#1e1e1e"]
-WIDTH_NAMES = ["Fino", "Médio", "Grosso"]
 # tamanhos iniciais e presets (Fino/Medio/Grosso) por ferramenta
 DEFAULT_SIZE = 4
 TOOL_SIZES = {"marker": 16, "text": 24, "eraser": 12, "laser": 14, "blur": 12}  # blur: tamanho do bloco
@@ -68,10 +67,17 @@ MARKER_STIPPLE = "gray25"  # quanto do marca-texto cobre a tela: gray12 (leve), 
 LASER_HOLD = 1.0  # segundos que o traco fica visivel depois de soltar o mouse
 LASER_FADE = 0.6  # segundos que ele leva para sumir
 
-PANEL = "#232329"
-PANEL_BTN = "#34343c"
-PANEL_ACTIVE = "#5b5bd6"
-PANEL_FG = "#f1f1f4"
+# estilo Windows 11 (tema escuro)
+PANEL = "#202020"
+PANEL_BTN = "#2d2d2d"
+PANEL_HOVER = "#3a3a3a"
+PANEL_ACTIVE = "#0078d4"  # azul de destaque do Windows
+PANEL_BORDER = "#454545"
+PANEL_FG = "#ffffff"
+PANEL_MUTED = "#a0a0a0"
+HELP_URL = f"https://github.com/{REPO}#readme"
+LOUPE_PIXELS = 15  # lado (em pixels da tela) da area ampliada pelo conta-gotas; use numero impar
+LOUPE_ZOOM = 10    # aumento: o circulo tem LOUPE_PIXELS * LOUPE_ZOOM px de diametro
 
 
 # ----------------------------------------------------------------- monitor
@@ -102,14 +108,13 @@ def _monitor_win():
 
 # ----------------------------------------------------------------- embacar
 def blur_region(img, block):
-    """Pixeliza em blocos de `block` px e suaviza: ilegivel, mas com cara de desfoque."""
-    from PIL import Image, ImageFilter
+    """Mosaico estilo TV: blocos quadrados de `block` px, cada um com a cor media da area."""
+    from PIL import Image
     w, h = img.size
     block = max(2, min(int(block), max(2, min(w, h) // 2)))
-    small = img.convert("RGB").resize((max(1, w // block), max(1, h // block)),
-                                      Image.Resampling.BILINEAR)
-    mosaico = small.resize((w, h), Image.Resampling.NEAREST)
-    return ImageTk.PhotoImage(mosaico.filter(ImageFilter.GaussianBlur(block / 2)))
+    small = img.convert("RGB").resize((max(1, round(w / block)), max(1, round(h / block))),
+                                      Image.Resampling.BOX)
+    return ImageTk.PhotoImage(small.resize((w, h), Image.Resampling.NEAREST))
 
 
 # ----------------------------------------------------------------- erros
@@ -255,6 +260,9 @@ class Overdraw:
         self.blur_item = None  # retangulo tracejado enquanto arrasta
         self.prev_tool = "pen"  # ferramenta de antes do conta-gotas
         self.sidebar_visible = True
+        self.loupe_job = None
+        self.loupe_pos = (0, 0)
+        self.loupe_photo = None
 
         root.withdraw()
         root.configure(bg="black")
@@ -269,8 +277,13 @@ class Overdraw:
 
     # ------------------------------------------------------------ sidebar
     def build_sidebar(self):
-        self.side = tk.Frame(self.canvas, bg=PANEL, padx=8, pady=8)
+        self.side = tk.Frame(self.canvas, bg=PANEL, padx=10, pady=10,
+                             highlightthickness=1, highlightbackground=PANEL_BORDER)
         self.side.place(x=12, rely=0.5, anchor="w")
+
+        def hover(b):
+            b.bind("<Enter>", lambda e: b.cget("bg") == PANEL_BTN and b.configure(bg=PANEL_HOVER))
+            b.bind("<Leave>", lambda e: b.cget("bg") == PANEL_HOVER and b.configure(bg=PANEL_BTN))
 
         def btn(parent, text, cmd, **kw):
             b = tk.Button(parent, text=text, command=cmd, bg=PANEL_BTN, fg=PANEL_FG,
@@ -280,8 +293,8 @@ class Overdraw:
             return b
 
         def label(text):
-            tk.Label(self.side, text=text, bg=PANEL, fg="#9a9aa8",
-                     font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(8, 2))
+            tk.Label(self.side, text=text, bg=PANEL, fg=PANEL_MUTED,
+                     font=(UI_FONT, 9, "bold"), anchor="w").pack(fill="x", pady=(10, 3))
 
         self.tool_btns = {}
         for tid, name, key in TOOLS:
@@ -303,14 +316,8 @@ class Overdraw:
         more = btn(row, "+", self.pick_color, width=2)
         more.grid(row=0, column=4, rowspan=2, padx=2)
 
-        self.size_lbl = tk.Label(self.side, text="", bg=PANEL, fg="#9a9aa8",
+        self.size_lbl = tk.Label(self.side, text="", bg=PANEL, fg=PANEL_MUTED,
                                  font=(UI_FONT, 8, "bold"), anchor="w")
-        self.size_row = row = tk.Frame(self.side, bg=PANEL)
-        self.width_btns = []
-        for i, name in enumerate(WIDTH_NAMES):
-            b = btn(row, name, lambda i=i: self.set_width(self.presets()[i]))
-            b.pack(side="left", expand=True, fill="x", padx=1)
-            self.width_btns.append(b)
 
         self.fill_btn = btn(self.side, "", self.toggle_fill)
         self.fill_btn.pack(fill="x", pady=(6, 0))
@@ -323,19 +330,16 @@ class Overdraw:
             btn(row, name, lambda c=c: self.set_bg(c)).pack(side="left", expand=True, fill="x", padx=1)
         btn(self.side, "Outra cor de fundo…", self.pick_bg).pack(fill="x", pady=(2, 0))
 
-        tk.Label(self.side, text="Shift: proporção   Alt: a partir do centro\n"
-                                  "Ctrl+Z / Ctrl+Shift+Z: desfazer / refazer\n"
-                                  "Ctrl+C / X / V / D: copiar, recortar, colar, duplicar\n"
-                                  "Setas: mover seleção   Del: apagar\n"
-                                  "Ctrl+Shift+C: copiar print   Ctrl+S: salvar PNG\n"
-                                  "Ctrl+L: limpar   Ctrl+Q: sair   Tab: esconder barra\n"
-                                  "Esc: tirar seleção / fechar\n"
-                                  "Seleção: quadrados mudam o tamanho, bolinha gira\n"
-                                  "Clique numa cor: pinta a seleção\n"
-                                  "Ctrl+scroll: espessura   Shift+scroll: girar",
-                 bg=PANEL, fg="#7d7d8c", font=(UI_FONT, 8), justify="left"
-                 ).pack(fill="x", pady=(8, 0))
+        tk.Frame(self.side, bg=PANEL_BORDER, height=1).pack(fill="x", pady=(10, 8))
+        help_btn = btn(self.side, "", self.open_help)
+        help_btn.configure(text="?   Ajuda e atalhos", anchor="center")
+        help_btn.pack(fill="x")
         self.refresh_ui()
+
+    def open_help(self):
+        """Abre o repositorio (README com atalhos e instrucoes) e fecha o desenho."""
+        self.hide()
+        webbrowser.open(HELP_URL)
 
     def refresh_ui(self):
         for t, b in self.tool_btns.items():
@@ -344,23 +348,16 @@ class Overdraw:
             b.configure(relief="solid" if c == self.color else "flat",
                         bd=3 if c == self.color else 2,
                         highlightbackground="white")
-        for w, b in zip(self.presets(), self.width_btns):
-            b.configure(bg=PANEL_ACTIVE if w == self.width else PANEL_BTN)
         kind = "TAMANHO DO TEXTO" if self.tool == "text" else \
                "TAMANHO DA BORRACHA" if self.tool == "eraser" else \
                "TAMANHO DO BLOCO" if self.tool == "blur" else "ESPESSURA"
-        if self.tool in PRESETS:
-            self.size_lbl.pack(fill="x", pady=(8, 2), before=self.fill_btn)
-            self.size_row.pack(fill="x", before=self.fill_btn)
-        else:
-            self.size_lbl.pack_forget()
-            self.size_row.pack_forget()
         self.size_lbl.configure(text=f"{kind}  ·  {self.width}")
         self.fill_btn.configure(text=("☑ Preencher formas" if self.fill else "☐ Preencher formas"))
 
     # ------------------------------------------------------------ settings
     def set_tool(self, t):
         self.commit_text()
+        self.loupe_hide()
         if t == "picker" and self.tool != "picker":
             self.prev_tool = self.tool
         self.tool = t
@@ -368,6 +365,10 @@ class Overdraw:
         self.canvas.configure(cursor="arrow" if t == "select" else
                               "xterm" if t == "text" else
                               "target" if t == "picker" else "crosshair")
+        if t == "picker":
+            c = self.canvas
+            self.loupe_pos = (c.winfo_pointerx() - c.winfo_rootx(), c.winfo_pointery() - c.winfo_rooty())
+            self.root.after_idle(self.loupe_draw)
         self.refresh_ui()
 
     def set_color(self, c):
@@ -583,6 +584,7 @@ class Overdraw:
         img = ImageGrab.grab(bbox=(x0, y0, x1, y1), all_screens=True)
         self.shot = ImageTk.PhotoImage(img)
         self.shot_img = img
+        self.canvas.itemconfigure(self.bg_item, image=self.shot)  # a captura antiga ja foi descartada
         self.clear(record=False)
         self.history, self.hidx = [[]], 0
         self.set_bg(self.bg_color)
@@ -621,6 +623,8 @@ class Overdraw:
         c.bind("<ButtonPress-1>", self.on_press)
         c.bind("<B1-Motion>", self.on_drag)
         c.bind("<ButtonRelease-1>", self.on_release)
+        c.bind("<Motion>", self.on_motion)
+        c.bind("<Leave>", lambda e: self.loupe_hide())
         c.bind("<Key>", self.on_text_key)
         r = self.root
         r.bind("<Escape>", lambda e: self.on_escape())
@@ -847,6 +851,58 @@ class Overdraw:
         self.add("blur", [left, top], image=foto, anchor="nw")
         self.checkpoint()
 
+    # ------------------------------------------------------------ lupa do conta-gotas
+    def on_motion(self, e):
+        if self.tool != "picker":
+            return
+        self.loupe_pos = (e.x, e.y)
+        if self.loupe_job is None:  # limita a ~60 quadros por segundo
+            self.loupe_job = self.root.after(16, self.loupe_draw)
+
+    def loupe_hide(self):
+        if self.loupe_job is not None:
+            self.root.after_cancel(self.loupe_job)
+            self.loupe_job = None
+        self.canvas.delete("loupe")
+        self.loupe_photo = None
+
+    def loupe_draw(self):
+        """Circulo com zoom ao lado do mouse, mostrando os pixels em volta e a cor do central."""
+        self.loupe_job = None
+        if self.tool != "picker":
+            return
+        from PIL import Image, ImageDraw
+        c = self.canvas
+        x, y = self.loupe_pos
+        n, z = LOUPE_PIXELS, LOUPE_ZOOM
+        h, d = n // 2, n * z
+        rx, ry = c.winfo_rootx() + x, c.winfo_rooty() + y
+        # a lupa fica afastada do mouse, entao nao aparece na propria captura
+        img = ImageGrab.grab(bbox=(rx - h, ry - h, rx + h + 1, ry + h + 1), all_screens=True).convert("RGB")
+        cor = "#%02x%02x%02x" % img.getpixel((h, h))
+        big = img.resize((d, d), Image.Resampling.NEAREST).convert("RGBA")
+        dr = ImageDraw.Draw(big)
+        dr.rectangle((h * z, h * z, (h + 1) * z - 1, (h + 1) * z - 1), outline="#000000", width=2)
+        dr.rectangle((h * z + 2, h * z + 2, (h + 1) * z - 3, (h + 1) * z - 3), outline="#ffffff", width=1)
+        mask = Image.new("L", (d * 4, d * 4), 0)  # circulo com borda suave
+        ImageDraw.Draw(mask).ellipse((0, 0, d * 4 - 1, d * 4 - 1), fill=255)
+        big.putalpha(mask.resize((d, d), Image.Resampling.LANCZOS))
+        self.loupe_photo = ImageTk.PhotoImage(big)
+        gap, label_h = 26, 30
+        ox = x + gap if x + gap + d < c.winfo_width() - 4 else x - gap - d
+        oy = y + gap if y + gap + d + label_h < c.winfo_height() - 4 else y - gap - d - label_h
+        c.delete("loupe")
+        c.create_image(ox, oy, image=self.loupe_photo, anchor="nw", tags="loupe")
+        c.create_oval(ox, oy, ox + d, oy + d, outline="#ffffff", width=3, tags="loupe")
+        c.create_oval(ox - 2, oy - 2, ox + d + 2, oy + d + 2, outline="#202020", width=1, tags="loupe")
+        c.create_rectangle(ox + d / 2 - 52, oy + d + 6, ox + d / 2 + 52, oy + d + 28, fill=PANEL,
+                           outline=PANEL_BORDER, tags="loupe")
+        c.create_rectangle(ox + d / 2 - 46, oy + d + 11, ox + d / 2 - 32, oy + d + 23, fill=cor,
+                           outline="#ffffff", tags="loupe")
+        c.create_text(ox + d / 2 - 26, oy + d + 17, text=cor.upper(), anchor="w", fill=PANEL_FG,
+                      font=(UI_FONT, 10, "bold"), tags="loupe")
+        c.tag_raise("loupe")
+
     def pick_pixel(self, x, y):
         """Conta-gotas: a cor do pixel clicado (como aparece na tela, com os desenhos) vira a
         cor ativa, e a ferramenta volta para a que estava em uso antes."""
@@ -855,7 +911,10 @@ class Overdraw:
         cor = "#%02x%02x%02x" % px
         self.set_tool(self.prev_tool)
         self.set_color(cor)
-        self.toast(f"Cor {cor}")
+        self.root.clipboard_clear()
+        self.root.clipboard_append(cor.upper())
+        self.root.update()  # entrega o texto ao Windows agora
+        self.toast(f"Cor {cor.upper()} copiada")
 
     def item_at(self, x, y):
         hits = [i for i in self.canvas.find_overlapping(x - 5, y - 5, x + 5, y + 5)
