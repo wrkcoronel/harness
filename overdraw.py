@@ -63,6 +63,15 @@ TOOLS = [  # (id, rotulo, tecla)
 TOOL_ALT = {"1": "select", "2": "rect", "3": "diamond", "4": "ellipse", "5": "arrow",
             "6": "line", "7": "pen", "x": "pen", "8": "text", "0": "eraser"}
 TOOL_NUM = {t: n for n, t in TOOL_ALT.items() if n.isdigit()}
+SHAPES = ("rect", "diamond", "ellipse", "triangle")  # ficam agrupadas num botao so
+NO_SIZE = ("select", "snip", "picker")  # ferramentas sem espessura/tamanho
+ICON = {"select": "selecionar", "rect": "retangulo", "diamond": "losango", "ellipse": "elipse",
+        "arrow": "seta", "line": "linha", "pen": "caneta", "text": "texto", "eraser": "borracha",
+        "laser": "laser", "triangle": "triangulo", "marker": "marca-texto", "snip": "capturar",
+        "picker": "conta-gotas", "blur": "mistura"}
+GRID_ORDER = ["select", "pen", "marker", "line", "arrow", "shape", "text", "eraser", "laser", "blur",
+              "picker", "snip"]
+TIMER_PRESETS = (1, 2, 5, 10, 15, 20, 30, 45, 60)  # minutos no menu do temporizador
 MARKER_STIPPLE = "gray25"  # quanto do marca-texto cobre a tela: gray12 (leve), gray25, gray50 (forte)
 LASER_HOLD = 1.0  # segundos que o traco fica visivel depois de soltar o mouse
 LASER_FADE = 0.6  # segundos que ele leva para sumir
@@ -260,6 +269,19 @@ class Overdraw:
         self.blur_item = None  # retangulo tracejado enquanto arrasta
         self.prev_tool = "pen"  # ferramenta de antes do conta-gotas
         self.sidebar_visible = True
+        self.last_shape = "rect"  # ultima forma usada (aparece no botao Formas)
+        self.timer_win = None  # janelinha do cronometro (None = escondido)
+        self.timer_lbl = None
+        self.timer_job = None
+        self.timer_running = False
+        self.timer_t0 = 0.0  # instante em que a contagem atual comecou
+        self.timer_acc = 0.0  # segundos acumulados antes da pausa
+        self.timer_mode = "up"  # "up" = cronometro, "down" = temporizador regressivo
+        self.timer_total = 300.0  # duracao do temporizador, em segundos
+        self.timer_done = False
+        self.timer_blink = 0
+        self.timer_drag_from = (0, 0)
+        self.timer_moved = False
         self.loupe_job = None
         self.loupe_pos = (0, 0)
         self.loupe_photo = None
@@ -276,89 +298,178 @@ class Overdraw:
         self.poll()
 
     # ------------------------------------------------------------ sidebar
+    def icon(self, name):
+        """Icone PNG da barra (assets/ui/png). Devolve None se o arquivo nao existir."""
+        if name not in self.icons:
+            try:
+                self.icons[name] = tk.PhotoImage(file=resource_path(os.path.join("assets", "ui", "png", f"{name}.png")))
+            except tk.TclError:
+                self.icons[name] = None
+        return self.icons[name]
+
     def build_sidebar(self):
         self.side = tk.Frame(self.canvas, bg=PANEL, padx=10, pady=10,
                              highlightthickness=1, highlightbackground=PANEL_BORDER)
-        self.side.place(x=12, rely=0.5, anchor="w")
+        self.side.place(x=12, y=12, anchor="nw")
+        self.icons = {}
+        self.blank = tk.PhotoImage(width=1, height=1)
+        self.tip_job = None
+        self.tip_lbl = None
+        info = {t: (self.tool_label(n), k) for t, n, k in TOOLS}
 
         def hover(b):
             b.bind("<Enter>", lambda e: b.cget("bg") == PANEL_BTN and b.configure(bg=PANEL_HOVER))
             b.bind("<Leave>", lambda e: b.cget("bg") == PANEL_HOVER and b.configure(bg=PANEL_BTN))
 
-        def btn(parent, text, cmd, **kw):
-            b = tk.Button(parent, text=text, command=cmd, bg=PANEL_BTN, fg=PANEL_FG,
-                          activebackground=PANEL_ACTIVE, activeforeground="white",
-                          relief="flat", bd=0, padx=6, pady=4, anchor="w",
-                          font=(UI_FONT, 10), cursor="hand2", takefocus=0, **kw)
+        def tip_hide(e=None):
+            if self.tip_job:
+                self.root.after_cancel(self.tip_job)
+                self.tip_job = None
+            if self.tip_lbl is not None:
+                self.tip_lbl.destroy()
+                self.tip_lbl = None
+
+        def tip(b, text):
+            def show():
+                tip_hide()
+                lb = tk.Label(self.canvas, text=text, bg=PANEL_BTN, fg=PANEL_FG, font=(UI_FONT, 9),
+                              padx=8, pady=3, highlightthickness=1, highlightbackground=PANEL_BORDER)
+                lb.place(x=self.side.winfo_x() + self.side.winfo_width() + 6,
+                         y=b.winfo_rooty() - self.canvas.winfo_rooty() + 2)
+                self.tip_lbl = lb
+            b.bind("<Enter>", lambda e: (tip_hide(), setattr(self, "tip_job", self.root.after(400, show))), add="+")
+            b.bind("<Leave>", tip_hide, add="+")
+            b.bind("<ButtonPress-1>", tip_hide, add="+")
+
+        def ibtn(parent, name, cmd, text, w=34, h=30):
+            img = self.icon(name)
+            b = tk.Button(parent, image=img, command=cmd, width=w, height=h, bg=PANEL_BTN,
+                          activebackground=PANEL_ACTIVE, relief="flat", bd=0, highlightthickness=0,
+                          cursor="hand2", takefocus=0)
+            if img is None:  # sem icone: mostra as iniciais
+                b.configure(image=self.blank, text=text[:2], compound="center", fg=PANEL_FG)
+            hover(b)
+            tip(b, text)
             return b
 
-        def label(text):
-            tk.Label(self.side, text=text, bg=PANEL, fg=PANEL_MUTED,
-                     font=(UI_FONT, 9, "bold"), anchor="w").pack(fill="x", pady=(10, 3))
+        def sep():
+            tk.Frame(self.side, bg=PANEL_BORDER, height=1).pack(fill="x", pady=8)
 
+        # ferramentas: grade de 4 colunas, so icones
+        grid = tk.Frame(self.side, bg=PANEL)
+        grid.pack()
         self.tool_btns = {}
-        for tid, name, key in TOOLS:
-            num = f" · {TOOL_NUM[tid]}" if tid in TOOL_NUM else ""
-            b = btn(self.side, f"{name}   {key.upper()}{num}", lambda t=tid: self.set_tool(t), width=26)
-            b.pack(fill="x", pady=1)
+        for i, tid in enumerate(GRID_ORDER):
+            if tid == "shape":
+                text = "Formas   R · D · O · G"
+                b = ibtn(grid, ICON["rect"], lambda: self.set_tool(self.last_shape), text)
+            else:
+                name, key = info[tid]
+                num = f" · {TOOL_NUM[tid]}" if tid in TOOL_NUM else ""
+                b = ibtn(grid, ICON[tid], lambda t=tid: self.set_tool(t), f"{name}   {key.upper()}{num}")
+            b.grid(row=i // 4, column=i % 4, padx=3, pady=2)
             self.tool_btns[tid] = b
 
-        label("COR")
+        sep()
+        # cores: uma fileira
         row = tk.Frame(self.side, bg=PANEL)
-        row.pack(fill="x")
+        row.pack()
         self.color_btns = {}
-        for i, c in enumerate(COLORS):
-            b = tk.Button(row, bg=c, width=2, relief="flat", bd=2, cursor="hand2",
-                          activebackground=c, takefocus=0, highlightthickness=0,
+        for c in COLORS:
+            b = tk.Button(row, image=self.blank, width=12, height=12, bg=c, activebackground=c,
+                          relief="flat", bd=0, highlightthickness=2, highlightbackground=c,
+                          highlightcolor=c, cursor="hand2", takefocus=0,
                           command=lambda c=c: self.set_color(c))
-            b.grid(row=i // 4, column=i % 4, padx=2, pady=2)
+            b.pack(side="left", padx=1)
             self.color_btns[c] = b
-        more = btn(row, "+", self.pick_color, width=2)
-        more.grid(row=0, column=4, rowspan=2, padx=2)
+        more = tk.Button(row, image=self.blank, text="+", compound="center", width=12, height=12,
+                         bg=PANEL_BTN, fg=PANEL_FG, activebackground=PANEL_ACTIVE, relief="flat", bd=0,
+                         highlightthickness=2, highlightbackground=PANEL_BTN, cursor="hand2",
+                         takefocus=0, font=(UI_FONT, 9, "bold"), command=self.pick_color)
+        more.pack(side="left", padx=1)
+        tip(more, "Outra cor…")
 
-        self.size_lbl = tk.Label(self.side, text="", bg=PANEL, fg=PANEL_MUTED,
+        # opcoes que dependem da ferramenta (refresh_ui mostra ou esconde)
+        self.opts = tk.Frame(self.side, bg=PANEL)
+        self.opts.pack(fill="x")
+        self.shape_row = tk.Frame(self.opts, bg=PANEL)
+        self.shape_btns = {}
+        for t in SHAPES:
+            name, key = info[t]
+            b = ibtn(self.shape_row, ICON[t], lambda t=t: self.set_tool(t), f"{name}   {key.upper()}", 28, 28)
+            b.pack(side="left", padx=2)
+            self.shape_btns[t] = b
+        self.fill_btn = ibtn(self.shape_row, "preencher", self.toggle_fill, "Preencher formas", 28, 28)
+        self.fill_btn.pack(side="left", padx=2)
+        self.size_lbl = tk.Label(self.opts, text="", bg=PANEL, fg=PANEL_MUTED,
                                  font=(UI_FONT, 8, "bold"), anchor="w")
 
-        self.fill_btn = btn(self.side, "", self.toggle_fill)
-        self.fill_btn.pack(fill="x", pady=(6, 0))
-
+        sep()
+        # acoes: uma fileira
         row = tk.Frame(self.side, bg=PANEL)
-        row.pack(fill="x", pady=(6, 0))
-        btn(row, "Desfazer  Ctrl+Z", self.undo).pack(side="left", expand=True, fill="x", padx=(0, 1))
-        btn(row, "Refazer  Ctrl+Y", self.redo).pack(side="left", expand=True, fill="x", padx=(1, 0))
-
-        label("FUNDO")
-        row = tk.Frame(self.side, bg=PANEL)
-        row.pack(fill="x")
-        btn(row, "Tela", lambda: self.set_bg(None)).pack(side="left", expand=True, fill="x", padx=1)
-        for name, c in BG_PRESETS:
-            btn(row, name, lambda c=c: self.set_bg(c)).pack(side="left", expand=True, fill="x", padx=1)
-        btn(self.side, "Outra cor de fundo…", self.pick_bg).pack(fill="x", pady=(2, 0))
-
-        tk.Frame(self.side, bg=PANEL_BORDER, height=1).pack(fill="x", pady=(10, 8))
-        help_btn = btn(self.side, "", self.open_help)
-        help_btn.configure(text="?   Ajuda e atalhos", anchor="center")
-        help_btn.pack(fill="x")
+        row.pack()
+        acts = [("desfazer", self.undo, "Desfazer   Ctrl+Z"), ("refazer", self.redo, "Refazer   Ctrl+Y"),
+                ("cronometro", self.toggle_timer, "Cronômetro   Ctrl+T"),
+                ("temporizador", None, "Temporizador"),
+                ("quadro-verde", None, "Fundo"), ("ajuda", self.open_help, "Ajuda e atalhos")]
+        for name, cmd, text in acts:
+            b = ibtn(row, name, cmd, text, 26, 28)
+            b.pack(side="left", padx=1)
+            if name == "quadro-verde":
+                b.configure(command=lambda b=b: self.bg_menu(b))
+            elif name == "temporizador":
+                b.configure(command=lambda b=b: self.countdown_menu(b))
         self.refresh_ui()
 
+    def tool_label(self, rotulo):
+        """Tira o simbolo do inicio do rotulo (ex.: '✎  Caneta' -> 'Caneta')."""
+        return rotulo.strip().split("  ")[-1].strip()
+
+    def bg_menu(self, b):
+        m = tk.Menu(self.root, tearoff=0, bg=PANEL, fg=PANEL_FG, activebackground=PANEL_ACTIVE,
+                    activeforeground="white", bd=0, font=(UI_FONT, 10))
+        m.add_command(label="Tela capturada", command=lambda: self.set_bg(None))
+        for name, c in BG_PRESETS:
+            m.add_command(label=name, command=lambda c=c: self.set_bg(c))
+        m.add_separator()
+        m.add_command(label="Outra cor…", command=self.pick_bg)
+        m.tk_popup(b.winfo_rootx() + b.winfo_width() + 6, b.winfo_rooty())
     def open_help(self):
         """Abre o repositorio (README com atalhos e instrucoes) e fecha o desenho."""
         self.hide()
         webbrowser.open(HELP_URL)
 
     def refresh_ui(self):
+        if self.tool in SHAPES:
+            self.last_shape = self.tool
         for t, b in self.tool_btns.items():
+            on = self.tool in SHAPES if t == "shape" else t == self.tool
+            b.configure(bg=PANEL_ACTIVE if on else PANEL_BTN)
+        img = self.icon(ICON[self.last_shape])
+        if img is not None:
+            self.tool_btns["shape"].configure(image=img)
+        for t, b in self.shape_btns.items():
             b.configure(bg=PANEL_ACTIVE if t == self.tool else PANEL_BTN)
+        self.fill_btn.configure(bg=PANEL_ACTIVE if self.fill else PANEL_BTN)
         for c, b in self.color_btns.items():
-            b.configure(relief="solid" if c == self.color else "flat",
-                        bd=3 if c == self.color else 2,
-                        highlightbackground="white")
+            edge = "white" if c == self.color else PANEL_BORDER if c == "#1e1e1e" else c  # preto some no painel
+            b.configure(highlightbackground=edge, highlightcolor=edge)
         kind = "TAMANHO DO TEXTO" if self.tool == "text" else \
                "TAMANHO DA BORRACHA" if self.tool == "eraser" else \
                "TAMANHO DO BLOCO" if self.tool == "blur" else "ESPESSURA"
         self.size_lbl.configure(text=f"{kind}  ·  {self.width}")
-        self.fill_btn.configure(text=("☑ Preencher formas" if self.fill else "☐ Preencher formas"))
-
+        # so mostra o que a ferramenta atual usa
+        self.shape_row.pack_forget()
+        self.size_lbl.pack_forget()
+        if self.tool in SHAPES:
+            self.shape_row.pack(pady=(8, 0))
+        if self.tool not in NO_SIZE:
+            self.size_lbl.pack(fill="x", pady=(8, 0))
+        # frame sem filhos nao encolhe sozinho: fixa altura minima quando vazio
+        vazio = self.tool not in SHAPES and self.tool in NO_SIZE
+        self.opts.pack_propagate(not vazio)
+        if vazio:
+            self.opts.configure(height=1)
     # ------------------------------------------------------------ settings
     def set_tool(self, t):
         self.commit_text()
@@ -557,6 +668,10 @@ class Overdraw:
                 try:
                     if msg == "snip":
                         self.start_snip()
+                    elif msg == "timer":
+                        self.toggle_timer()
+                    elif msg == "countdown":
+                        self.open_timer("down")
                     else:
                         self.toggle()
                 except Exception:
@@ -603,6 +718,9 @@ class Overdraw:
         hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
         ctypes.windll.user32.SetWindowPos(hwnd, -1, x0, y0, w, h, 0x0040)  # HWND_TOPMOST, SHOWWINDOW
         self.root.update()
+        if self.timer_win is not None:  # o desenho cobre a tela toda; traz o cronometro para cima
+            self.timer_win.lift()
+            self.timer_win.attributes("-topmost", True)
         self.root.focus_force()
         self.canvas.focus_set()
 
@@ -616,6 +734,152 @@ class Overdraw:
         self.root.destroy()
         os._exit(0)
 
+    # ------------------------------------------------------------ timer
+    def timer_elapsed(self):
+        return self.timer_acc + (time.monotonic() - self.timer_t0 if self.timer_running else 0.0)
+
+    def toggle_timer(self):
+        """Ctrl+T: mostra ou esconde o cronometro."""
+        if self.timer_win is not None:
+            self.close_timer()
+        else:
+            self.open_timer("up")
+
+    def close_timer(self):
+        if self.timer_job:
+            self.root.after_cancel(self.timer_job)
+        self.timer_job = None
+        self.timer_win.destroy()
+        self.timer_win = self.timer_lbl = None
+
+    def open_timer(self, mode, total=None):
+        """Abre (ou reinicia) a janelinha como cronometro ("up") ou temporizador ("down").
+        Ela e uma janela propria, sempre no topo, visivel mesmo com o desenho fechado."""
+        if total is not None:
+            self.timer_total = float(total)
+        self.timer_mode = mode
+        self.timer_acc, self.timer_t0, self.timer_running = 0.0, time.monotonic(), True
+        self.timer_done, self.timer_blink = False, 0
+        if self.timer_win is not None:
+            self.timer_lbl.configure(bg=PANEL)
+            self.timer_tick()
+            return
+        win = tk.Toplevel(self.root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(bg=PANEL_BORDER)
+        lb = tk.Label(win, text="00:00", bg=PANEL, fg=PANEL_FG, font=(UI_FONT, 28, "bold"),
+                      padx=18, pady=6, cursor="fleur")
+        lb.pack(padx=1, pady=1)
+        lb.bind("<ButtonPress-1>", self.timer_press)
+        lb.bind("<B1-Motion>", self.timer_drag)
+        lb.bind("<ButtonRelease-1>", self.timer_release)
+        lb.bind("<ButtonPress-3>", self.timer_menu)
+        win.update_idletasks()
+        x0, y0, x1, _ = active_monitor_rect()
+        win.geometry(f"+{x1 - win.winfo_reqwidth() - 24}+{y0 + 24}")
+        self.timer_win, self.timer_lbl = win, lb
+        self.timer_tick()
+
+    def timer_menu(self, e):
+        m = tk.Menu(self.timer_win, tearoff=0)
+        m.add_command(label="Zerar", command=self.timer_reset)
+        m.add_separator()
+        m.add_command(label="Cronômetro", command=lambda: self.open_timer("up"))
+        sub = tk.Menu(m, tearoff=0)
+        for mins in TIMER_PRESETS:
+            sub.add_command(label=f"{mins} min" if mins < 60 else "1 hora",
+                            command=lambda s=mins * 60: self.open_timer("down", s))
+        m.add_cascade(label="Temporizador", menu=sub)
+        if self.timer_mode == "down":
+            m.add_command(label="+1 min", command=lambda: self.timer_adjust(60))
+            m.add_command(label="−1 min", command=lambda: self.timer_adjust(-60))
+        m.add_separator()
+        m.add_command(label="Fechar", command=self.close_timer)
+        m.tk_popup(e.x_root, e.y_root)
+
+    def countdown_menu(self, b):
+        """Menu do botao Temporizador da barra: escolhe a duracao e comeca."""
+        m = tk.Menu(self.root, tearoff=0, bg=PANEL, fg=PANEL_FG, activebackground=PANEL_ACTIVE,
+                    activeforeground="white", bd=0, font=(UI_FONT, 10))
+        for mins in TIMER_PRESETS:
+            m.add_command(label=f"{mins} min" if mins < 60 else "1 hora",
+                          command=lambda s=mins * 60: self.open_timer("down", s))
+        m.tk_popup(b.winfo_rootx() + b.winfo_width() + 6, b.winfo_rooty())
+
+    def timer_adjust(self, delta):
+        self.timer_total = max(60.0, self.timer_total + delta)
+        if self.timer_done and self.timer_total > self.timer_elapsed():  # ganhou tempo: volta a contar
+            self.timer_done, self.timer_blink = False, 0
+            self.timer_t0, self.timer_running = time.monotonic(), True
+            self.timer_lbl.configure(bg=PANEL)
+        self.timer_tick()
+
+    def timer_finish(self):
+        self.timer_done, self.timer_running = True, False
+        self.timer_acc = self.timer_total
+        self.timer_blink = 30  # ~6 s piscando
+        try:
+            ctypes.windll.user32.MessageBeep(0x40)
+        except Exception:
+            pass
+
+    def timer_tick(self):
+        lb = self.timer_lbl
+        if lb is None:
+            return
+        if self.timer_job:  # evita duas contagens em paralelo
+            self.root.after_cancel(self.timer_job)
+        el = self.timer_elapsed()
+        if self.timer_mode == "down":
+            if not self.timer_done and el >= self.timer_total:
+                self.timer_finish()
+            s = 0 if self.timer_done else math.ceil(self.timer_total - el)
+        else:
+            s = int(el)
+        h, m, sec = s // 3600, s % 3600 // 60, s % 60
+        fg = PANEL_FG if self.timer_running else PANEL_MUTED
+        bg = PANEL
+        if self.timer_done:
+            fg = "#ff6b6b"
+            if self.timer_blink > 0:
+                self.timer_blink -= 1
+                bg = "#e03131" if self.timer_blink % 2 else PANEL
+                fg = "white" if self.timer_blink % 2 else fg
+        lb.configure(text=f"{h}:{m:02d}:{sec:02d}" if h else f"{m:02d}:{sec:02d}", fg=fg, bg=bg)
+        self.timer_job = self.root.after(200, self.timer_tick)
+
+    def timer_press(self, e):
+        self.timer_drag_from = (e.x_root, e.y_root)
+        self.timer_moved = False
+
+    def timer_drag(self, e):
+        win = self.timer_win
+        dx, dy = e.x_root - self.timer_drag_from[0], e.y_root - self.timer_drag_from[1]
+        if not self.timer_moved and abs(dx) + abs(dy) < 4:
+            return
+        self.timer_moved = True
+        self.timer_drag_from = (e.x_root, e.y_root)
+        win.geometry(f"+{win.winfo_x() + dx}+{win.winfo_y() + dy}")
+
+    def timer_release(self, e):
+        if self.timer_moved:  # foi arrastar, nao clicar
+            return
+        if self.timer_done:  # temporizador acabou: clique recomeca
+            self.open_timer("down")
+            return
+        if self.timer_running:
+            self.timer_acc = self.timer_elapsed()
+            self.timer_running = False
+        else:
+            self.timer_t0, self.timer_running = time.monotonic(), True
+        self.timer_tick()
+
+    def timer_reset(self):
+        self.timer_acc, self.timer_t0 = 0.0, time.monotonic()
+        self.timer_done, self.timer_blink = False, 0
+        self.timer_lbl.configure(bg=PANEL)
+        self.timer_tick()
     def toast(self, msg):
         lb = tk.Label(self.canvas, text=msg, bg="#2f9e44", fg="white",
                       font=(UI_FONT, 11, "bold"), padx=14, pady=8)
@@ -638,6 +902,8 @@ class Overdraw:
         for k in ("y", "Y"):
             r.bind(f"<Control-{k}>", lambda e: self.redo() or "break")
         r.bind("<Control-s>", lambda e: self.save())
+        for k in ("t", "T"):
+            r.bind(f"<Control-{k}>", lambda e: self.toggle_timer() or "break")
         r.bind("<Control-c>", lambda e: self.on_copy())
         r.bind("<Control-C>", lambda e: self.copy_all())  # Ctrl+Shift+C: copiar print
         r.bind("<Control-x>", lambda e: self.on_cut())
@@ -681,7 +947,7 @@ class Overdraw:
         if self.sidebar_visible:
             self.side.place_forget()
         else:
-            self.side.place(x=12, rely=0.5, anchor="w")
+            self.side.place(x=12, y=12, anchor="nw")
         self.sidebar_visible = not self.sidebar_visible
 
     # ------------------------------------------------------------ drawing
@@ -1356,7 +1622,7 @@ class Overdraw:
             bbox = (x, y, x + w, y + h)
         img = ImageGrab.grab(bbox=bbox, all_screens=True)
         if was_visible:
-            self.side.place(x=12, rely=0.5, anchor="w")
+            self.side.place(x=12, y=12, anchor="nw")
         return img
 
     def save_image(self, img):
@@ -1569,6 +1835,8 @@ def start_tray(q):
         menu = pystray.Menu(
             pystray.MenuItem(f"Abrir/fechar desenho ({HOTKEY})", lambda *_: q.put("toggle"), default=True),
             pystray.MenuItem("Tirar print da área", lambda *_: q.put("snip")),
+            pystray.MenuItem("Cronômetro", lambda *_: q.put("timer")),
+            pystray.MenuItem("Temporizador", lambda *_: q.put("countdown")),
             pystray.MenuItem(lambda item: f"Atualizar para {_update['tag']}",
                              lambda *_: threading.Thread(target=apply_update, daemon=True).start(),
                              visible=lambda item: _update["url"] is not None),
