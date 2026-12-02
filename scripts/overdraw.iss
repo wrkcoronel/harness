@@ -6,8 +6,8 @@
 [Setup]
 AppId={{7B1F6C52-4E0A-4C7D-9B3E-0D5A2F8C41E6}
 AppName=Overdraw
-AppVersion=1.2.0
-AppVerName=Overdraw 1.2.0
+AppVersion=1.2.1
+AppVerName=Overdraw 1.2.1
 AppPublisher=wrkcoronel
 DefaultDirName={localappdata}\Programs\Overdraw
 DisableDirPage=yes
