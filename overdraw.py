@@ -5,14 +5,12 @@ Aperte o atalho global (padrao F8) para abrir/fechar o Overdraw.
 Ao abrir, a tela atual e capturada e voce desenha por cima dela.
 Pela barra lateral voce pode trocar o fundo por uma cor lisa.
 
-Funciona no Windows e no Linux (X11). No Linux, sem atalho global
-(Wayland puro), envie SIGUSR1 ao processo: kill -USR1 <pid>.
+Funciona somente no Windows.
 """
 import ctypes
 import math
 import os
 import queue
-import signal
 import sys
 import threading
 import time
@@ -21,8 +19,7 @@ from tkinter import colorchooser, font as tkfont, messagebox
 
 from PIL import ImageGrab, ImageTk
 
-IS_WIN = sys.platform == "win32"
-UI_FONT = "Segoe UI" if IS_WIN else "DejaVu Sans"
+UI_FONT = "Segoe UI"
 
 # ----------------------------------------------------------------- config
 HOTKEY = "F8"  # exemplos: "F8", "ctrl+shift+d", "ctrl+alt+q"
@@ -73,27 +70,7 @@ PANEL_FG = "#f1f1f4"
 # ----------------------------------------------------------------- monitor
 def active_monitor_rect():
     """Retorna (x0, y0, x1, y1) do monitor onde o mouse esta."""
-    return _monitor_win() if IS_WIN else _monitor_x11()
-
-
-def _monitor_x11():
-    from Xlib import display
-    d = display.Display()
-    try:
-        root = d.screen().root
-        ptr = root.query_pointer()
-        try:
-            mons = root.xrandr_get_monitors().monitors
-        except Exception:
-            mons = []
-        for m in mons:
-            if m.x <= ptr.root_x < m.x + m.width_in_pixels and \
-                    m.y <= ptr.root_y < m.y + m.height_in_pixels:
-                return m.x, m.y, m.x + m.width_in_pixels, m.y + m.height_in_pixels
-        geo = d.screen()
-        return 0, 0, geo.width_in_pixels, geo.height_in_pixels
-    finally:
-        d.close()
+    return _monitor_win()
 
 
 def _monitor_win():
@@ -134,28 +111,7 @@ def parse_hotkey(text):
     return mod, vk
 
 
-def parse_hotkey_x11(text):
-    from Xlib import X, XK
-    mods = {"alt": X.Mod1Mask, "ctrl": X.ControlMask, "shift": X.ShiftMask, "win": X.Mod4Mask}
-    mod, sym = 0, None
-    for part in text.lower().replace(" ", "").split("+"):
-        if part in mods:
-            mod |= mods[part]
-        elif part.startswith("f") and part[1:].isdigit():
-            sym = XK.string_to_keysym("F" + part[1:])
-        elif len(part) == 1:
-            sym = XK.string_to_keysym(part)
-        else:
-            raise ValueError(f"Tecla desconhecida: {part}")
-    if not sym:
-        raise ValueError("Atalho sem tecla principal")
-    return mod, sym
-
-
 def start_hotkey_thread(q, ok_event, result):
-    if not IS_WIN:
-        return _start_hotkey_x11(q, ok_event, result)
-
     def run():
         user32 = ctypes.windll.user32
         mod, vk = parse_hotkey(HOTKEY)
@@ -171,93 +127,43 @@ def start_hotkey_thread(q, ok_event, result):
     threading.Thread(target=run, daemon=True).start()
 
 
-def _start_hotkey_x11(q, ok_event, result):
-    def run():
-        try:
-            from Xlib import X, display, error
-            d = display.Display()
-            root = d.screen().root
-            mod, sym = parse_hotkey_x11(HOTKEY)
-            code = d.keysym_to_keycode(sym)
-            if not code:
-                raise ValueError("tecla inexistente neste teclado")
-            catch = error.CatchError(error.BadAccess)
-            # CapsLock e NumLock mudam a mascara; registra todas as combinacoes
-            for extra in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):
-                root.grab_key(code, mod | extra, True, X.GrabModeAsync, X.GrabModeAsync,
-                              onerror=catch)
-            d.sync()
-            result["ok"] = catch.get_error() is None
-        except Exception as err:
-            result["ok"] = False
-            result["erro"] = str(err)
-        ok_event.set()
-        if not result["ok"]:
-            return
-        soltou_em = None
-        while True:
-            ev = d.next_event()
-            if ev.type == X.KeyRelease:
-                soltou_em = ev.time
-            elif ev.type == X.KeyPress:
-                # tecla segurada: o X manda soltar+apertar com o mesmo carimbo de tempo
-                repeticao = ev.time == soltou_em
-                soltou_em = None
-                if not repeticao:
-                    q.put("toggle")
-
-    threading.Thread(target=run, daemon=True).start()
-
-
 # ------------------------------------------------------- area de transferencia
 def clipboard_copy(img, hwnd=None):
     """Copia a imagem para a area de transferencia, sem salvar arquivo."""
     import io
-    if IS_WIN:
-        from ctypes import wintypes
-        buf = io.BytesIO()
-        img.convert("RGB").save(buf, "BMP")
-        data = buf.getvalue()[14:]  # CF_DIB = BMP sem o cabecalho de arquivo
-        u32, k32 = ctypes.windll.user32, ctypes.windll.kernel32
-        k32.GlobalAlloc.restype = wintypes.HGLOBAL
-        k32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
-        k32.GlobalLock.restype = ctypes.c_void_p
-        k32.GlobalLock.argtypes = [wintypes.HGLOBAL]
-        k32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
-        k32.GlobalFree.argtypes = [wintypes.HGLOBAL]
-        u32.OpenClipboard.argtypes = [wintypes.HWND]
-        u32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
-        u32.SetClipboardData.restype = wintypes.HANDLE
-        for _ in range(10):  # outro programa pode estar com a area de transferencia aberta
-            if u32.OpenClipboard(hwnd):
-                break
-            time.sleep(0.05)
-        else:
-            return False
-        try:
-            u32.EmptyClipboard()
-            h = k32.GlobalAlloc(0x0002, len(data))  # GMEM_MOVEABLE
-            if not h:
-                return False
-            ctypes.memmove(k32.GlobalLock(h), data, len(data))
-            k32.GlobalUnlock(h)
-            if not u32.SetClipboardData(8, h):  # CF_DIB
-                k32.GlobalFree(h)
-                return False
-            return True
-        finally:
-            u32.CloseClipboard()
-    import shutil
-    import subprocess
+    from ctypes import wintypes
     buf = io.BytesIO()
-    img.save(buf, "PNG")
-    for cmd in (["wl-copy", "--type", "image/png"],
-                ["xclip", "-selection", "clipboard", "-t", "image/png", "-i"]):
-        if shutil.which(cmd[0]):
-            subprocess.run(cmd, input=buf.getvalue(), timeout=5,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return True
-    return False
+    img.convert("RGB").save(buf, "BMP")
+    data = buf.getvalue()[14:]  # CF_DIB = BMP sem o cabecalho de arquivo
+    u32, k32 = ctypes.windll.user32, ctypes.windll.kernel32
+    k32.GlobalAlloc.restype = wintypes.HGLOBAL
+    k32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    k32.GlobalLock.restype = ctypes.c_void_p
+    k32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    k32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    k32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    u32.OpenClipboard.argtypes = [wintypes.HWND]
+    u32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    u32.SetClipboardData.restype = wintypes.HANDLE
+    for _ in range(10):  # outro programa pode estar com a area de transferencia aberta
+        if u32.OpenClipboard(hwnd):
+            break
+        time.sleep(0.05)
+    else:
+        return False
+    try:
+        u32.EmptyClipboard()
+        h = k32.GlobalAlloc(0x0002, len(data))  # GMEM_MOVEABLE
+        if not h:
+            return False
+        ctypes.memmove(k32.GlobalLock(h), data, len(data))
+        k32.GlobalUnlock(h)
+        if not u32.SetClipboardData(8, h):  # CF_DIB
+            k32.GlobalFree(h)
+            return False
+        return True
+    finally:
+        u32.CloseClipboard()
 
 
 # ----------------------------------------------------------------- app
@@ -551,19 +457,11 @@ class Overdraw:
 
     def with_dialog(self, fn):
         self.root.attributes("-topmost", False)
-        if not IS_WIN:
-            # no X11 o dialogo do Tk abre atras da janela sem borda: desce a janela do Overdraw
-            self.root.lower()
         try:
             return fn()
         finally:
             self.root.attributes("-topmost", True)
-            if not IS_WIN:
-                self.root.lift()
-                self.root.focus_force()
-                self.root.after(60, self.focus_x11)
-            else:
-                self.root.focus_force()
+            self.root.focus_force()
 
     def pick_color(self):
         c = self.with_dialog(lambda: colorchooser.askcolor(color=self.color, parent=self.root)[1])
@@ -634,30 +532,11 @@ class Overdraw:
         self.root.deiconify()
         self.root.update_idletasks()
         # garante a posicao exata em pixels fisicos (multi-monitor / DPI)
-        if IS_WIN:
-            hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
-            ctypes.windll.user32.SetWindowPos(hwnd, -1, x0, y0, w, h, 0x0040)  # HWND_TOPMOST, SHOWWINDOW
+        hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
+        ctypes.windll.user32.SetWindowPos(hwnd, -1, x0, y0, w, h, 0x0040)  # HWND_TOPMOST, SHOWWINDOW
         self.root.update()
         self.root.focus_force()
         self.canvas.focus_set()
-        if not IS_WIN:
-            self.root.after(60, self.focus_x11)
-
-    def focus_x11(self):
-        """Janela sem borda nao recebe foco do gerenciador de janelas no X11:
-        pede o foco do teclado direto ao servidor."""
-        try:
-            from Xlib import X, display
-            d = display.Display()
-            try:
-                win = d.create_resource_object("window", self.root.winfo_id())
-                win.set_input_focus(X.RevertToParent, X.CurrentTime)
-                d.sync()
-            finally:
-                d.close()
-            self.canvas.focus_set()
-        except Exception:
-            self.log_error()
 
     def hide(self):
         self.commit_text()
@@ -704,14 +583,9 @@ class Overdraw:
         r.bind("<Key>", self.on_key)
         r.bind("<Control-MouseWheel>", self.on_ctrl_wheel)
         r.bind("<Shift-MouseWheel>", lambda e: self.on_shift_wheel_steps(1 if e.delta > 0 else -1))
-        if not IS_WIN:  # X11 manda a roda como botoes 4 e 5
-            r.bind("<Control-Button-4>", lambda e: self.on_ctrl_wheel_steps(1))
-            r.bind("<Control-Button-5>", lambda e: self.on_ctrl_wheel_steps(-1))
-            r.bind("<Shift-Button-4>", lambda e: self.on_shift_wheel_steps(1))
-            r.bind("<Shift-Button-5>", lambda e: self.on_shift_wheel_steps(-1))
 
     def on_key(self, e):
-        if self.text_widget is not None or e.state & 0x4 or e.state & (0x20000 if IS_WIN else 0x8):
+        if self.text_widget is not None or e.state & 0x4 or e.state & 0x20000:
             return
         k = e.keysym.lower()
         if k in TOOL_ALT:
@@ -832,7 +706,7 @@ class Overdraw:
         x, y = e.x, e.y
         t = self.tool
         shift = bool(e.state & 0x1)
-        alt = bool(e.state & (0x20000 if IS_WIN else 0x8))
+        alt = bool(e.state & 0x20000)
         if t in ("pen", "marker") and self.cur:
             self.pts += [x, y]
             self.canvas.coords(self.cur, *self.pts)
@@ -1325,7 +1199,7 @@ class Overdraw:
 
     def copy_image(self, img):
         try:
-            hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id()) if IS_WIN else None
+            hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
             return clipboard_copy(img, hwnd)
         except Exception:
             self.log_error()
@@ -1434,12 +1308,13 @@ def stop_tray():
 
 
 def main():
-    if IS_WIN:
-        ctypes.wintypes = __import__("ctypes.wintypes").wintypes
-        try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        except Exception:
-            ctypes.windll.user32.SetProcessDPIAware()
+    if sys.platform != "win32":
+        sys.exit("O Overdraw funciona somente no Windows.")
+    ctypes.wintypes = __import__("ctypes.wintypes").wintypes
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        ctypes.windll.user32.SetProcessDPIAware()
 
     root = tk.Tk()
     root.title("Overdraw")
@@ -1458,14 +1333,9 @@ def main():
             aviso += f"\n{result['erro']}"
         else:
             aviso += "\nEle já está em uso (talvez o Overdraw já esteja aberto)."
-        if IS_WIN:
-            messagebox.showerror("Overdraw", aviso)
-        else:
-            print(aviso, file=sys.stderr)
+        messagebox.showerror("Overdraw", aviso)
         return
     start_tray(app.q)
-    if not IS_WIN:
-        signal.signal(signal.SIGUSR1, lambda *_: app.q.put("toggle"))
     if "--show" in sys.argv:
         app.show()
     root.mainloop()
