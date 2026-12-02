@@ -46,4 +46,7 @@ jobs:
             echo "VERSION ($versao) em overdraw.py nao bate com a tag $TAG"
             exit 1
           fi
+          # sem release com essa tag (disparo manual), cria uma a partir do commit atual
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "Overdraw ${TAG#v}" --generate-notes
           gh release upload "$TAG" installer/Overdraw-Setup.exe --clobber
