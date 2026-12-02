@@ -8,7 +8,7 @@ if not defined PYVER set "PYVER=-3.15"
 py %PYVER% -m pip install --quiet pyinstaller -r requirements.txt
 if errorlevel 1 exit /b 1
 
-py %PYVER% -m PyInstaller --noconfirm --noconsole --onefile --icon assets\app\overdraw.ico --add-data "assets\app\overdraw.png;assets/app" --hidden-import pystray._win32 --name Overdraw overdraw.py
+py %PYVER% -m PyInstaller --noconfirm --noconsole --onefile --icon assets\app\overdraw.ico --add-data "assets\app\overdraw.png;assets/app" --add-data "assets\ui\png;assets/ui/png" --hidden-import pystray._win32 --name Overdraw overdraw.py
 if errorlevel 1 exit /b 1
 
 set "ISCC="

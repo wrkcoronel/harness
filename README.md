@@ -78,6 +78,7 @@ Outros atalhos:
 | `Shift` ao desenhar | Manter proporção (quadrado, círculo, ângulos de 45°) |
 | `Alt` ao desenhar | Desenhar a partir do centro |
 | `Ctrl+Z` / `Ctrl+Shift+Z` (ou `Ctrl+Y`) | Desfazer / refazer |
+| `Ctrl+T` | Mostrar/esconder o cronômetro. Clique pausa ou retoma, botão direito zera, arraste para mover |
 | `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Ctrl+D` | Copiar, recortar, colar e duplicar a forma selecionada |
 | Setas (`Shift`: 10 px) | Mover a forma selecionada |
 | `Del` | Apagar a seleção |
