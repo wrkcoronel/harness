@@ -461,7 +461,7 @@ class Overdraw:
             c.create_oval(px - r, py - r, px + r, py + r, tags="preview",
                           outline="#888888" if self.tool == "eraser" else self.color,
                           fill="" if self.tool == "eraser" else self.color,
-                          stipple="gray50" if self.tool == "marker" else "")
+                          stipple=MARKER_STIPPLE if self.tool == "marker" else "")
         self.flash_label(f"{self.size_lbl.cget('text').split('  ·  ')[0].capitalize()}: {w}",
                          px, py)
         if self.preview_job:
