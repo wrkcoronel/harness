@@ -61,6 +61,7 @@ TOOLS = [  # (id, rotulo, tecla)
 TOOL_ALT = {"1": "select", "2": "rect", "3": "diamond", "4": "ellipse", "5": "arrow",
             "6": "line", "7": "pen", "x": "pen", "8": "text", "0": "eraser"}
 TOOL_NUM = {t: n for n, t in TOOL_ALT.items() if n.isdigit()}
+MARKER_STIPPLE = "gray25"  # quanto do marca-texto cobre a tela: gray12 (leve), gray25, gray50 (forte)
 LASER_HOLD = 1.0  # segundos que o traco fica visivel depois de soltar o mouse
 LASER_FADE = 0.6  # segundos que ele leva para sumir
 
@@ -709,7 +710,7 @@ class Overdraw:
         elif t == "marker":
             self.pts = [x, y, x + 0.01, y + 0.01]
             self.cur = self.add("line", self.pts, fill=self.color, width=self.width,
-                                capstyle="butt", joinstyle="round", smooth=True, stipple="gray50")
+                                capstyle="butt", joinstyle="round", smooth=True, stipple=MARKER_STIPPLE)
         elif t in ("line", "arrow", "rect", "ellipse", "triangle", "diamond"):
             kind = {"line": "line", "arrow": "line", "rect": "rect",
                     "ellipse": "oval", "triangle": "poly", "diamond": "poly"}[t]
