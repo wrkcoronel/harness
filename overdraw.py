@@ -96,6 +96,28 @@ def _monitor_win():
     return r.left, r.top, r.right, r.bottom
 
 
+# ----------------------------------------------------------------- erros
+def log_exception():
+    """Grava o traceback atual em %LOCALAPPDATA%\\Overdraw\\erro.log. Nunca levanta erro."""
+    try:
+        import traceback
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        os.makedirs(os.path.join(base, "Overdraw"), exist_ok=True)
+        with open(os.path.join(base, "Overdraw", "erro.log"), "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S") + "\n" + traceback.format_exc() + "\n")
+    except Exception:
+        pass
+
+
+def notify_error(msg):
+    """Mostra o erro na bandeja, para nao falhar em silencio."""
+    if _tray is not None:
+        try:
+            _tray.notify(msg, "Overdraw")
+        except Exception:
+            pass
+
+
 # ----------------------------------------------------------------- hotkey
 def parse_hotkey(text):
     mods = {"alt": 0x1, "ctrl": 0x2, "shift": 0x4, "win": 0x8}
@@ -123,7 +145,14 @@ def start_hotkey_thread(q, ok_event, result):
         if not result["ok"]:
             return
         msg = ctypes.wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+        while True:
+            r = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+            if r == 0:  # WM_QUIT
+                break
+            if r == -1:  # erro: nao gira em falso, registra e tenta de novo
+                log_exception()
+                time.sleep(0.5)
+                continue
             if msg.message == 0x0312:  # WM_HOTKEY
                 q.put("toggle")
 
@@ -501,19 +530,21 @@ class Overdraw:
                 except Exception:
                     # nao deixa um erro derrubar o loop do atalho
                     self.log_error()
+                    notify_error("Não consegui abrir o desenho. Detalhes em %LOCALAPPDATA%\\Overdraw\\erro.log")
                     try:
                         self.root.withdraw()
                     except Exception:
                         pass
         except queue.Empty:
             pass
-        self.root.after(40, self.poll)
+        except Exception:
+            log_exception()
+        finally:
+            # sempre reagenda: se o loop parar, o app fica vivo mas surdo ao atalho
+            self.root.after(40, self.poll)
 
     def log_error(self):
-        import traceback
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "erro.log")
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M:%S") + "\n" + traceback.format_exc() + "\n")
+        log_exception()
 
     def toggle(self):
         if self.root.state() == "withdrawn":
