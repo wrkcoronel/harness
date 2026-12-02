@@ -22,13 +22,14 @@ Ferramenta de anotações estilo Excalidraw para Windows: aperte F8, a tela é c
 
 O Overdraw (arquivo `overdraw.py`) captura a tela no momento em que o atalho global é acionado e abre uma camada de desenho por cima dela. Dá para riscar, apontar e explicar algo na própria tela e salvar o resultado em PNG, útil em reuniões, apresentações e suporte.
 
-Funciona no **Windows**, em Python com Tkinter.
+Funciona no **Windows**, em Python com Tkinter. Avisa na bandeja quando sai uma versão nova.
 
 ## Funcionalidades
 
 | Recurso | O que permite fazer |
 | --- | --- |
 | Atalho global | Abrir e fechar o Overdraw de qualquer programa (padrão `F8`) |
+| Aviso de atualização | Ao abrir (e a cada 24 h), confere a última release no GitHub e avisa pelo ícone da bandeja |
 | Ferramentas | Caneta, marca-texto, linha, seta, retângulo, elipse, triângulo, losango, texto, borracha e laser |
 | Seleção | Selecionar, mover, redimensionar e apagar desenhos |
 | Cores e espessura | 8 cores prontas e seletor de cor. A espessura muda com `Ctrl+scroll` |
@@ -117,6 +118,12 @@ scripts\install.bat
 ```
 
 Cria um atalho na pasta Inicializar e abre ao entrar na sessão. Não é um serviço do sistema porque serviços não enxergam a área de trabalho nem recebem atalhos globais. Para remover, use `scripts\uninstall.bat`.
+
+## Atualizações
+
+Ao iniciar, e depois a cada 24 h, o Overdraw consulta a última release do GitHub. Se a versão for maior que a do app, o ícone da bandeja mostra um aviso (uma vez por versão) e o menu ganha o item "Atualizar para vX.Y", que abre a página da release.
+
+Para lançar uma versão nova, mude `VERSION` em [`overdraw.py`](overdraw.py) e `AppVersion` em [`scripts/overdraw.iss`](scripts/overdraw.iss), gere o instalador e publique a release com a tag `vX.Y` e o `Overdraw-Setup.exe` anexado.
 
 ## Mapa do projeto
 

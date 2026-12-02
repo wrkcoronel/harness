@@ -15,10 +15,13 @@ import sys
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from tkinter import colorchooser, font as tkfont, messagebox
 
 from PIL import ImageGrab, ImageTk
 
+VERSION = "1.0"  # mesma versao do scripts/overdraw.iss e da tag da release no GitHub
+REPO = "wrkcoronel/overdraw"
 UI_FONT = "Segoe UI"
 
 # ----------------------------------------------------------------- config
@@ -1272,6 +1275,60 @@ class Overdraw:
 
 # --------------------------------------------------------------- bandeja
 _tray = None
+_update = {"tag": None, "url": None}  # preenchido quando ha release mais nova
+CHECK_EVERY = 24 * 3600  # segundos entre checagens com o app aberto
+
+
+def _ver(tag):
+    return tuple(int(x) for x in tag.lstrip("v").split("."))
+
+
+def _seen_path():
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "Overdraw", "ultimo_aviso.txt")
+
+
+def check_update():
+    """Consulta a ultima release no GitHub. Se for mais nova que VERSION, guarda em
+    _update e avisa pela bandeja (uma vez por versao). Erros de rede sao ignorados."""
+    import json
+    import urllib.request
+    try:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{REPO}/releases/latest",
+            headers={"User-Agent": "Overdraw"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            data = json.load(r)
+        tag, url = data["tag_name"], data["html_url"]
+        if _ver(tag) <= _ver(VERSION):
+            return
+        _update["tag"], _update["url"] = tag, url
+        if _tray is None:
+            return
+        _tray.update_menu()
+        try:
+            with open(_seen_path(), encoding="utf-8") as f:
+                if f.read().strip() == tag:
+                    return
+        except OSError:
+            pass
+        _tray.notify(f"Versão {tag} disponível. Clique no ícone > Atualizar.", "Overdraw")
+        os.makedirs(os.path.dirname(_seen_path()), exist_ok=True)
+        with open(_seen_path(), "w", encoding="utf-8") as f:
+            f.write(tag)
+    except Exception:
+        pass
+
+
+def _update_loop():
+    for _ in range(50):  # espera o icone aparecer na bandeja
+        if _tray is not None and _tray.visible:
+            break
+        time.sleep(0.2)
+    while True:
+        check_update()
+        time.sleep(CHECK_EVERY)
+
 
 
 def resource_path(rel):
@@ -1291,10 +1348,14 @@ def start_tray(q):
         menu = pystray.Menu(
             pystray.MenuItem(f"Abrir/fechar desenho ({HOTKEY})", lambda *_: q.put("toggle"), default=True),
             pystray.MenuItem("Tirar print da área", lambda *_: q.put("snip")),
+            pystray.MenuItem(lambda item: f"Atualizar para {_update['tag']}",
+                             lambda *_: webbrowser.open(_update["url"]),
+                             visible=lambda item: _update["url"] is not None),
             pystray.MenuItem("Sair", lambda *_: q.put("quit")),
         )
         _tray = pystray.Icon("Overdraw", img, "Overdraw", menu)
         _tray.run_detached()
+        threading.Thread(target=_update_loop, daemon=True).start()
     except Exception:
         _tray = None
 
