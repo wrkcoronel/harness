@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="370 440 1100 960" width="1100" height="960">
+  <g fill="none" stroke="#1c0b12" stroke-width="38" stroke-linecap="round" stroke-linejoin="round">
+    <!-- cantos do enquadramento -->
+    <path d="M510 520 L415 522 L418 730"/>
+    <path d="M1300 1355 L1430 1352 L1432 1215"/>
+    <!-- rabisco / laço -->
+    <path d="M708 612 Q675 600 662 572 Q625 548 585 578 C515 640 485 800 530 940 C560 1030 680 1060 735 1012"/>
+    <path d="M785 572 C855 502 1000 470 1058 535 C1120 605 1100 705 1058 788"/>
+    <path d="M682 915 C705 930 742 918 745 888"/>
+    <path d="M820 1005 L905 962"/>
+  </g>
+  <!-- lápis -->
+  <g fill="none" stroke="#1c0b12" stroke-width="38" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M760 660 L925 762 L1225 1160 L1190 1225 L1160 1210 L830 855 Z"/>
+    <path d="M925 765 L855 805"/>
+    <path d="M880 855 L1175 1195" stroke-width="22"/>
+  </g>
+</svg>

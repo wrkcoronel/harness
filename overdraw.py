@@ -9,6 +9,7 @@ Funciona no Windows e no Linux (X11). No Linux, sem atalho global
 (Wayland puro), envie SIGUSR1 ao processo: kill -USR1 <pid>.
 """
 import ctypes
+import math
 import os
 import queue
 import signal
@@ -32,27 +33,36 @@ COLORS = ["#e03131", "#f08c00", "#fcc419", "#2f9e44",
 WIDTH_NAMES = ["Fino", "Médio", "Grosso"]
 # tamanhos iniciais e presets (Fino/Medio/Grosso) por ferramenta
 DEFAULT_SIZE = 4
-TOOL_SIZES = {"marker": 16, "text": 24, "eraser": 12}
-PRESETS = {"marker": (8, 16, 32), "text": (16, 24, 36), "eraser": (6, 12, 24)}
-DEFAULT_PRESETS = (2, 4, 8)
+TOOL_SIZES = {"marker": 16, "text": 24, "eraser": 12, "laser": 14}
+PRESETS = {"text": (16, 24, 36), "eraser": (6, 12, 24)}
 # limites e passo do Ctrl+scroll: (min, max, passo)
-SIZE_LIMITS = {"text": (8, 200, 2), "marker": (2, 120, 2), "eraser": (2, 200, 2)}
+SIZE_LIMITS = {"text": (8, 200, 2), "marker": (2, 120, 2), "eraser": (2, 200, 2), "laser": (2, 120, 2)}
 DEFAULT_LIMITS = (1, 80, 1)
+ROT_STEP = 15  # graus por passo (Shift+scroll e Shift ao girar)
 BG_PRESETS = [("Branco", "#ffffff"), ("Escuro", "#1e1e1e"), ("Verde", "#0b8f3c")]
 
 TOOLS = [  # (id, rotulo, tecla)
     ("select", "↖  Selecionar / mover", "v"),
-    ("pen", "✎  Caneta", "p"),
-    ("marker", "▬  Marca-texto", "h"),
-    ("line", "╱  Linha", "l"),
-    ("arrow", "→  Seta", "a"),
     ("rect", "▭  Retângulo", "r"),
-    ("ellipse", "◯  Elipse", "o"),
-    ("triangle", "△  Triângulo", "g"),
     ("diamond", "◇  Losango", "d"),
+    ("ellipse", "◯  Elipse", "o"),
+    ("arrow", "→  Seta", "a"),
+    ("line", "╱  Linha", "l"),
+    ("pen", "✎  Caneta", "p"),
     ("text", "T  Texto", "t"),
     ("eraser", "⌫  Borracha", "e"),
+    ("laser", "◉  Laser", "k"),
+    ("triangle", "△  Triângulo", "g"),
+    ("marker", "▬  Marca-texto", "m"),
+    ("snip", "✂  Print da área", "s"),
 ]
+
+# atalhos numericos e extras, iguais aos do Excalidraw
+TOOL_ALT = {"1": "select", "2": "rect", "3": "diamond", "4": "ellipse", "5": "arrow",
+            "6": "line", "7": "pen", "x": "pen", "8": "text", "0": "eraser"}
+TOOL_NUM = {t: n for n, t in TOOL_ALT.items() if n.isdigit()}
+LASER_HOLD = 1.0  # segundos que o traco fica visivel depois de soltar o mouse
+LASER_FADE = 0.6  # segundos que ele leva para sumir
 
 PANEL = "#232329"
 PANEL_BTN = "#34343c"
@@ -199,6 +209,57 @@ def _start_hotkey_x11(q, ok_event, result):
     threading.Thread(target=run, daemon=True).start()
 
 
+# ------------------------------------------------------- area de transferencia
+def clipboard_copy(img, hwnd=None):
+    """Copia a imagem para a area de transferencia, sem salvar arquivo."""
+    import io
+    if IS_WIN:
+        from ctypes import wintypes
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, "BMP")
+        data = buf.getvalue()[14:]  # CF_DIB = BMP sem o cabecalho de arquivo
+        u32, k32 = ctypes.windll.user32, ctypes.windll.kernel32
+        k32.GlobalAlloc.restype = wintypes.HGLOBAL
+        k32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+        k32.GlobalLock.restype = ctypes.c_void_p
+        k32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+        k32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+        k32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+        u32.OpenClipboard.argtypes = [wintypes.HWND]
+        u32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+        u32.SetClipboardData.restype = wintypes.HANDLE
+        for _ in range(10):  # outro programa pode estar com a area de transferencia aberta
+            if u32.OpenClipboard(hwnd):
+                break
+            time.sleep(0.05)
+        else:
+            return False
+        try:
+            u32.EmptyClipboard()
+            h = k32.GlobalAlloc(0x0002, len(data))  # GMEM_MOVEABLE
+            if not h:
+                return False
+            ctypes.memmove(k32.GlobalLock(h), data, len(data))
+            k32.GlobalUnlock(h)
+            if not u32.SetClipboardData(8, h):  # CF_DIB
+                k32.GlobalFree(h)
+                return False
+            return True
+        finally:
+            u32.CloseClipboard()
+    import shutil
+    import subprocess
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    for cmd in (["wl-copy", "--type", "image/png"],
+                ["xclip", "-selection", "clipboard", "-t", "image/png", "-i"]):
+        if shutil.which(cmd[0]):
+            subprocess.run(cmd, input=buf.getvalue(), timeout=5,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+    return False
+
+
 # ----------------------------------------------------------------- app
 class Overdraw:
     def __init__(self, root):
@@ -223,6 +284,16 @@ class Overdraw:
         self.selected = None
         self.moved = False
         self.last = (0, 0)
+        self.rot = None  # giro em andamento
+        self.snip_item = None  # retangulo do print de area
+        self.popup = None  # miniatura do ultimo print
+        self.elem_clip = None  # forma copiada (Ctrl+C / Ctrl+X)
+        self.laser_strokes = []  # tracos da caneta que some
+        self.laser_cur = None
+        self.laser_job = None
+        self.rot_handle = None  # posicao da alca de giro
+        self.res_handles = []  # alcas de redimensionar: (lado, x, y)
+        self.resz = None  # redimensionamento em andamento
         self.text_widget = None
         self.text_pos = None
         self.shot = None
@@ -257,7 +328,8 @@ class Overdraw:
 
         self.tool_btns = {}
         for tid, name, key in TOOLS:
-            b = btn(self.side, f"{name}   {key.upper()}", lambda t=tid: self.set_tool(t), width=24)
+            num = f" · {TOOL_NUM[tid]}" if tid in TOOL_NUM else ""
+            b = btn(self.side, f"{name}   {key.upper()}{num}", lambda t=tid: self.set_tool(t), width=26)
             b.pack(fill="x", pady=1)
             self.tool_btns[tid] = b
 
@@ -276,9 +348,7 @@ class Overdraw:
 
         self.size_lbl = tk.Label(self.side, text="", bg=PANEL, fg="#9a9aa8",
                                  font=(UI_FONT, 8, "bold"), anchor="w")
-        self.size_lbl.pack(fill="x", pady=(8, 2))
-        row = tk.Frame(self.side, bg=PANEL)
-        row.pack(fill="x")
+        self.size_row = row = tk.Frame(self.side, bg=PANEL)
         self.width_btns = []
         for i, name in enumerate(WIDTH_NAMES):
             b = btn(row, name, lambda i=i: self.set_width(self.presets()[i]))
@@ -296,23 +366,16 @@ class Overdraw:
             btn(row, name, lambda c=c: self.set_bg(c)).pack(side="left", expand=True, fill="x", padx=1)
         btn(self.side, "Outra cor de fundo…", self.pick_bg).pack(fill="x", pady=(2, 0))
 
-        label("AÇÕES")
-        row = tk.Frame(self.side, bg=PANEL)
-        row.pack(fill="x")
-        btn(row, "↶ Desfazer", self.undo).pack(side="left", expand=True, fill="x", padx=1)
-        btn(row, "↷ Refazer", self.redo).pack(side="left", expand=True, fill="x", padx=1)
-        row = tk.Frame(self.side, bg=PANEL)
-        row.pack(fill="x", pady=(2, 0))
-        btn(row, "Limpar", self.clear).pack(side="left", expand=True, fill="x", padx=1)
-        btn(row, "Salvar PNG", self.save).pack(side="left", expand=True, fill="x", padx=1)
-        row = tk.Frame(self.side, bg=PANEL)
-        row.pack(fill="x", pady=(2, 0))
-        btn(row, "Fechar (Esc)", self.hide).pack(side="left", expand=True, fill="x", padx=1)
-        btn(row, "Sair do app", self.quit).pack(side="left", expand=True, fill="x", padx=1)
-
-        tk.Label(self.side, text="Tab: esconder barra   Ctrl+Z/Y: desfazer/refazer\n"
-                                 "Shift: proporção perfeita   Del: apagar seleção\n"
-                                 "Ctrl+scroll: tamanho da ferramenta / seleção",
+        tk.Label(self.side, text="Shift: proporção   Alt: a partir do centro\n"
+                                  "Ctrl+Z / Ctrl+Shift+Z: desfazer / refazer\n"
+                                  "Ctrl+C / X / V / D: copiar, recortar, colar, duplicar\n"
+                                  "Setas: mover seleção   Del: apagar\n"
+                                  "Ctrl+Shift+C: copiar print   Ctrl+S: salvar PNG\n"
+                                  "Ctrl+L: limpar   Ctrl+Q: sair   Tab: esconder barra\n"
+                                  "Esc: tirar seleção / fechar\n"
+                                  "Seleção: quadrados mudam o tamanho, bolinha gira\n"
+                                  "Clique numa cor: pinta a seleção\n"
+                                  "Ctrl+scroll: espessura   Shift+scroll: girar",
                  bg=PANEL, fg="#7d7d8c", font=(UI_FONT, 8), justify="left"
                  ).pack(fill="x", pady=(8, 0))
         self.refresh_ui()
@@ -328,6 +391,12 @@ class Overdraw:
             b.configure(bg=PANEL_ACTIVE if w == self.width else PANEL_BTN)
         kind = "TAMANHO DO TEXTO" if self.tool == "text" else \
                "TAMANHO DA BORRACHA" if self.tool == "eraser" else "ESPESSURA"
+        if self.tool in PRESETS:
+            self.size_lbl.pack(fill="x", pady=(8, 2), before=self.fill_btn)
+            self.size_row.pack(fill="x", before=self.fill_btn)
+        else:
+            self.size_lbl.pack_forget()
+            self.size_row.pack_forget()
         self.size_lbl.configure(text=f"{kind}  ·  {self.width}")
         self.fill_btn.configure(text=("☑ Preencher formas" if self.fill else "☐ Preencher formas"))
 
@@ -343,6 +412,21 @@ class Overdraw:
     def set_color(self, c):
         self.color = c
         self.refresh_ui()
+        i = self.selected
+        if self.tool == "select" and i and self.canvas.type(i):
+            self.recolor(i, c)
+
+    def recolor(self, i, c):
+        kind, opts = self.meta[i]
+        if kind in ("line", "text"):
+            new = {"fill": c}
+        else:  # retangulo, elipse, poligono: contorno (e preenchimento, se tiver)
+            new = {"outline": c}
+            if opts.get("fill"):
+                new["fill"] = c
+        opts.update(new)
+        self.canvas.itemconfigure(i, **new)
+        self.checkpoint()
 
     @property
     def width(self):
@@ -353,7 +437,7 @@ class Overdraw:
         self.sizes[self.tool] = value
 
     def presets(self):
-        return PRESETS.get(self.tool, DEFAULT_PRESETS)
+        return PRESETS.get(self.tool, ())
 
     def set_width(self, w):
         self.width = w
@@ -366,8 +450,11 @@ class Overdraw:
         return self.on_ctrl_wheel_steps(1 if e.delta > 0 else -1)
 
     def on_ctrl_wheel_steps(self, steps):
-        if self.tool == "select" and self.selected and self.canvas.type(self.selected):
-            self.resize_selected(steps)
+        if self.tool == "snip":
+            return "break"
+        if self.tool == "select":
+            if self.selected and self.canvas.type(self.selected):
+                self.resize_selected(steps)
             return "break"
         lo, hi, step = SIZE_LIMITS.get(self.tool, DEFAULT_LIMITS)
         new = max(lo, min(hi, self.width + steps * step))
@@ -376,10 +463,15 @@ class Overdraw:
         self.show_size_preview()
         return "break"
 
+    def on_shift_wheel_steps(self, steps):
+        if self.tool == "select" and self.selected and self.canvas.type(self.selected):
+            self.rotate_selected(steps * ROT_STEP)
+        return "break"
+
     def resize_text_widget(self, size):
         x, y, _, color = self.text_pos
         self.text_pos = (x, y, size, color)
-        self.text_widget.configure(font=(UI_FONT, size))
+        self.canvas.itemconfigure(self.text_widget, font=(UI_FONT, size))
 
     def resize_selected(self, steps):
         i = self.selected
@@ -404,6 +496,9 @@ class Overdraw:
         self.canvas.delete("selbox")
         self.show_selection()
         self.flash_label(msg)
+        self.schedule_checkpoint()
+
+    def schedule_checkpoint(self):
         # agrupa varios passos do scroll em um unico desfazer
         if self.size_job:
             self.root.after_cancel(self.size_job)
@@ -473,8 +568,7 @@ class Overdraw:
     def pick_color(self):
         c = self.with_dialog(lambda: colorchooser.askcolor(color=self.color, parent=self.root)[1])
         if c:
-            self.color = c
-            self.refresh_ui()
+            self.set_color(c)
 
     def pick_bg(self):
         c = self.with_dialog(lambda: colorchooser.askcolor(parent=self.root)[1])
@@ -494,9 +588,15 @@ class Overdraw:
     def poll(self):
         try:
             while True:
-                self.q.get_nowait()
+                msg = self.q.get_nowait()
+                if msg == "quit":
+                    self.quit()
+                    return
                 try:
-                    self.toggle()
+                    if msg == "snip":
+                        self.start_snip()
+                    else:
+                        self.toggle()
                 except Exception:
                     # nao deixa um erro derrubar o loop do atalho
                     self.log_error()
@@ -561,9 +661,11 @@ class Overdraw:
 
     def hide(self):
         self.commit_text()
+        self.laser_clear()
         self.root.withdraw()
 
     def quit(self):
+        stop_tray()
         self.root.destroy()
         os._exit(0)
 
@@ -579,28 +681,56 @@ class Overdraw:
         c.bind("<ButtonPress-1>", self.on_press)
         c.bind("<B1-Motion>", self.on_drag)
         c.bind("<ButtonRelease-1>", self.on_release)
+        c.bind("<Key>", self.on_text_key)
         r = self.root
-        r.bind("<Escape>", lambda e: self.hide())
+        r.bind("<Escape>", lambda e: self.on_escape())
         r.bind("<Control-z>", lambda e: self.undo())
         r.bind("<Control-y>", lambda e: self.redo())
         r.bind("<Control-Z>", lambda e: self.redo())
         r.bind("<Control-s>", lambda e: self.save())
+        r.bind("<Control-c>", lambda e: self.on_copy())
+        r.bind("<Control-C>", lambda e: self.copy_all())  # Ctrl+Shift+C: copiar print
+        r.bind("<Control-x>", lambda e: self.on_cut())
+        r.bind("<Control-v>", lambda e: self.on_paste())
+        r.bind("<Control-d>", lambda e: self.duplicate_selected() or "break")
+        r.bind("<Control-l>", lambda e: self.clear() if self.text_widget is None else None)
+        r.bind("<Control-Delete>", lambda e: self.clear() if self.text_widget is None else None)
+        for key, dx, dy in (("Left", -1, 0), ("Right", 1, 0), ("Up", 0, -1), ("Down", 0, 1)):
+            r.bind(f"<{key}>", lambda e, dx=dx, dy=dy: self.nudge(e, dx, dy))
+        r.bind("<Control-q>", lambda e: self.quit())
         r.bind("<Delete>", lambda e: self.delete_selected())
         r.bind("<BackSpace>", lambda e: self.delete_selected())
         r.bind("<Tab>", lambda e: self.toggle_sidebar() or "break")
         r.bind("<Key>", self.on_key)
         r.bind("<Control-MouseWheel>", self.on_ctrl_wheel)
+        r.bind("<Shift-MouseWheel>", lambda e: self.on_shift_wheel_steps(1 if e.delta > 0 else -1))
         if not IS_WIN:  # X11 manda a roda como botoes 4 e 5
             r.bind("<Control-Button-4>", lambda e: self.on_ctrl_wheel_steps(1))
             r.bind("<Control-Button-5>", lambda e: self.on_ctrl_wheel_steps(-1))
+            r.bind("<Shift-Button-4>", lambda e: self.on_shift_wheel_steps(1))
+            r.bind("<Shift-Button-5>", lambda e: self.on_shift_wheel_steps(-1))
 
     def on_key(self, e):
         if self.text_widget is not None or e.state & 0x4 or e.state & (0x20000 if IS_WIN else 0x8):
             return
+        k = e.keysym.lower()
+        if k in TOOL_ALT:
+            self.set_tool(TOOL_ALT[k])
+            return
         for tid, _, key in TOOLS:
-            if e.keysym.lower() == key:
+            if k == key:
                 self.set_tool(tid)
                 return
+
+    def on_escape(self):
+        if self.text_widget is not None:
+            return
+        if self.selected and self.canvas.type(self.selected):  # 1o Esc: tira a selecao
+            self.selected = None
+            self.canvas.delete("selbox")
+            self.rot_handle, self.res_handles = None, []
+            return
+        self.hide()
 
     def toggle_sidebar(self):
         if self.sidebar_visible:
@@ -618,7 +748,7 @@ class Overdraw:
         self.meta[iid] = (kind, opts)
         return iid
 
-    def shape_coords(self, x0, y0, x1, y1, shift):
+    def shape_coords(self, x0, y0, x1, y1, shift, center=False):
         if shift and self.tool in ("rect", "ellipse", "triangle", "diamond"):
             s = max(abs(x1 - x0), abs(y1 - y0))
             x1 = x0 + (s if x1 >= x0 else -s)
@@ -633,6 +763,8 @@ class Overdraw:
                 s = max(abs(dx), abs(dy))
                 x1 = x0 + (s if dx >= 0 else -s)
                 y1 = y0 + (s if dy >= 0 else -s)
+        if center:  # Alt: o ponto inicial vira o centro da forma
+            x0, y0 = 2 * x0 - x1, 2 * y0 - y1
         t = self.tool
         if t in ("line", "arrow"):
             return [x0, y0, x1, y1]
@@ -676,9 +808,21 @@ class Overdraw:
             coords = self.shape_coords(x, y, x, y, False)
             self.cur = self.add(kind, coords, **self.shape_opts())
         elif t == "select":
+            side = self.hit_resize_handle(x, y)
+            if side:
+                self.begin_resize(side, x, y)
+                return
+            if self.hit_rot_handle(x, y):
+                self.begin_rotate(x, y)
+                return
             self.selected = self.item_at(x, y)
             self.canvas.delete("selbox")
             self.show_selection()
+        elif t == "laser":
+            self.laser_begin(x, y)
+        elif t == "snip":
+            self.snip_item = self.canvas.create_rectangle(x, y, x, y, outline="#5b5bd6", width=2,
+                                                          dash=(5, 3), tags="snip")
         elif t == "eraser":
             self.erase_at(x, y)
         elif t == "text":
@@ -688,23 +832,38 @@ class Overdraw:
         x, y = e.x, e.y
         t = self.tool
         shift = bool(e.state & 0x1)
+        alt = bool(e.state & (0x20000 if IS_WIN else 0x8))
         if t in ("pen", "marker") and self.cur:
             self.pts += [x, y]
             self.canvas.coords(self.cur, *self.pts)
         elif self.cur and t in ("line", "arrow", "rect", "ellipse", "triangle", "diamond"):
-            self.canvas.coords(self.cur, *self.shape_coords(*self.start, x, y, shift))
+            self.canvas.coords(self.cur, *self.shape_coords(*self.start, x, y, shift, alt))
+        elif t == "select" and self.resz:
+            self.drag_resize(x, y)
+        elif t == "select" and self.rot:
+            self.drag_rotate(x, y, shift)
         elif t == "select" and self.selected:
             dx, dy = x - self.last[0], y - self.last[1]
             self.canvas.move(self.selected, dx, dy)
             self.canvas.delete("selbox")
             self.show_selection()
             self.moved = self.moved or abs(x - self.start[0]) + abs(y - self.start[1]) > 2
+        elif t == "laser":
+            self.laser_extend(x, y)
+        elif t == "snip" and self.snip_item:
+            self.canvas.coords(self.snip_item, *self.start, x, y)
         elif t == "eraser":
             self.erase_at(x, y)
         self.last = (x, y)
 
     def on_release(self, e):
         t = self.tool
+        if t == "laser":
+            self.laser_end()
+            return
+        if t == "snip" and self.snip_item:
+            self.finish_snip(e.x, e.y)
+            return
         if self.cur:
             x0, y0 = self.start
             small = abs(e.x - x0) < 3 and abs(e.y - y0) < 3
@@ -720,6 +879,8 @@ class Overdraw:
             self.checkpoint()
         self.erased = False
         self.moved = False
+        self.rot = None
+        self.resz = None
 
     erased = False
 
@@ -729,10 +890,265 @@ class Overdraw:
         return hits[-1] if hits else None
 
     def show_selection(self):
+        self.rot_handle = None
+        self.res_handles = []
         if self.selected and self.canvas.type(self.selected):
             x0, y0, x1, y1 = self.canvas.bbox(self.selected)
             self.canvas.create_rectangle(x0 - 4, y0 - 4, x1 + 4, y1 + 4, outline="#5b5bd6",
                                          dash=(4, 3), width=1, tags="selbox")
+            # alca de giro: bolinha acima da caixa (abaixo dela se faltar espaco no topo)
+            cx = (x0 + x1) / 2
+            if y0 - 34 >= 8:
+                ey, hy = y0 - 4, y0 - 30
+            else:
+                ey, hy = y1 + 4, y1 + 30
+            self.canvas.create_line(cx, ey, cx, hy, fill="#5b5bd6", tags="selbox")
+            self.canvas.create_oval(cx - 7, hy - 7, cx + 7, hy + 7, fill="#5b5bd6",
+                                    outline="white", width=2, tags="selbox")
+            self.rot_handle = (cx, hy)
+            # alcas de largura/altura (texto muda de tamanho com Ctrl+scroll)
+            self.res_handles = []
+            if self.meta[self.selected][0] != "text":
+                bx0, by0, bx1, by1 = x0 - 4, y0 - 4, x1 + 4, y1 + 4
+                mx, my = (bx0 + bx1) / 2, (by0 + by1) / 2
+                for side, hx, hy_ in (("nw", bx0, by0), ("n", mx, by0), ("ne", bx1, by0),
+                                      ("e", bx1, my), ("se", bx1, by1), ("s", mx, by1),
+                                      ("sw", bx0, by1), ("w", bx0, my)):
+                    self.res_handles.append((side, hx, hy_))
+                    self.canvas.create_rectangle(hx - 5, hy_ - 5, hx + 5, hy_ + 5, fill="white",
+                                                 outline="#5b5bd6", width=2, tags="selbox")
+
+    # ------------------------------------------------------------ caneta que some
+    def laser_begin(self, x, y):
+        pts = [x, y, x + 0.01, y + 0.01]
+        item = self.canvas.create_line(*pts, fill=self.color, width=self.width, capstyle="round",
+                                       joinstyle="round", smooth=True, tags="laser")
+        self.laser_cur = {"item": item, "pts": pts, "end": None}
+        self.laser_strokes.append(self.laser_cur)
+
+    def laser_extend(self, x, y):
+        st = self.laser_cur  # cada clique e um traco novo: nada liga um traco ao outro
+        if st:
+            st["pts"] += [x, y]
+            self.canvas.coords(st["item"], *st["pts"])
+
+    def laser_end(self):
+        if self.laser_cur:
+            self.laser_cur["end"] = time.time()
+            self.laser_cur = None
+            if self.laser_job is None:
+                self.laser_tick()
+
+    def laser_tick(self):
+        now = time.time()
+        keep = []
+        for st in self.laser_strokes:
+            if st["end"] is not None:
+                age = now - st["end"] - LASER_HOLD
+                if age >= LASER_FADE:
+                    self.canvas.delete(st["item"])
+                    continue
+                if age > 0:  # some em passos, ficando mais "vazado"
+                    step = min(2, int(age / LASER_FADE * 3))
+                    self.canvas.itemconfigure(st["item"], stipple=("gray75", "gray50", "gray25")[step])
+            keep.append(st)
+        self.laser_strokes = keep
+        pending = any(st["end"] is not None for st in keep)
+        self.laser_job = self.root.after(40, self.laser_tick) if pending else None
+
+    def laser_clear(self):
+        if self.laser_job is not None:
+            self.root.after_cancel(self.laser_job)
+            self.laser_job = None
+        self.laser_strokes, self.laser_cur = [], None
+        self.canvas.delete("laser")
+
+    # ------------------------------------------------------------ copiar / colar / mover
+    def has_selection(self):
+        return bool(self.selected and self.canvas.type(self.selected))
+
+    def copy_selected(self):
+        kind, opts = self.meta[self.selected]
+        self.elem_clip = (kind, list(self.canvas.coords(self.selected)), dict(opts))
+
+    def on_copy(self):
+        if self.text_widget is not None:
+            return
+        if self.has_selection():
+            self.copy_selected()
+            self.toast("Forma copiada. Cole com Ctrl+V")
+        else:
+            self.copy_all()  # sem selecao: copia o print da tela
+
+    def on_cut(self):
+        if self.text_widget is not None or not self.has_selection():
+            return
+        self.copy_selected()
+        self.delete_selected()
+
+    def on_paste(self):
+        if self.text_widget is not None or not self.elem_clip:
+            return
+        kind, coords, opts = self.elem_clip
+        coords = [v + 12 for v in coords]  # cada colagem desce e vai um pouco para a direita
+        self.elem_clip = (kind, coords, opts)
+        self.set_tool("select")
+        self.selected = self.add(kind, coords, **dict(opts))
+        self.canvas.delete("selbox")
+        self.show_selection()
+        self.checkpoint()
+
+    def duplicate_selected(self):
+        if self.text_widget is not None or not self.has_selection():
+            return
+        self.copy_selected()
+        self.on_paste()
+
+    def nudge(self, e, dx, dy):
+        if self.text_widget is not None or not self.has_selection():
+            return
+        step = 10 if e.state & 0x1 else 1
+        self.canvas.move(self.selected, dx * step, dy * step)
+        self.canvas.delete("selbox")
+        self.show_selection()
+        self.schedule_checkpoint()
+        return "break"
+
+    # ------------------------------------------------------------ rotation
+    @staticmethod
+    def rotate_points(pts, cx, cy, deg):
+        a = math.radians(deg)
+        ca, sa = math.cos(a), math.sin(a)
+        out = []
+        for x, y in zip(pts[0::2], pts[1::2]):
+            dx, dy = x - cx, y - cy
+            out += [cx + dx * ca - dy * sa, cy + dx * sa + dy * ca]
+        return out
+
+    def to_poly(self, i):
+        """Retangulo e elipse nao giram no Tk: viram poligono no primeiro giro."""
+        kind, opts = self.meta[i]
+        if kind not in ("rect", "oval"):
+            return i
+        x0, y0, x1, y1 = self.canvas.coords(i)
+        if kind == "rect":
+            pts, join = [x0, y0, x1, y0, x1, y1, x0, y1], "miter"
+        else:
+            cx, cy, rx, ry = (x0 + x1) / 2, (y0 + y1) / 2, abs(x1 - x0) / 2, abs(y1 - y0) / 2
+            pts, join = [], "round"
+            for k in range(96):
+                t = 2 * math.pi * k / 96
+                pts += [cx + rx * math.cos(t), cy + ry * math.sin(t)]
+        new = self.add("poly", pts, **dict(opts, joinstyle=join))
+        self.canvas.tag_raise(new, i)  # mantem a ordem de empilhamento
+        self.canvas.delete(i)
+        self.meta.pop(i, None)
+        if self.selected == i:
+            self.selected = new
+        return new
+
+    def prepare_rotation(self, i):
+        """Devolve (item, pivo, coordenadas originais, angulo original)."""
+        i = self.to_poly(i)
+        kind, opts = self.meta[i]
+        c = self.canvas
+        if kind == "text":
+            if opts.get("anchor") != "center":  # texto gira em torno do centro
+                x0, y0, x1, y1 = c.bbox(i)
+                opts["anchor"] = "center"
+                c.itemconfigure(i, anchor="center")
+                c.coords(i, (x0 + x1) / 2, (y0 + y1) / 2)
+            cx, cy = c.coords(i)
+            return i, (cx, cy), [cx, cy], float(opts.get("angle", 0))
+        pts = list(c.coords(i))
+        n = len(pts) // 2
+        # media dos vertices: nao muda quando a forma gira em torno dela
+        return i, (sum(pts[0::2]) / n, sum(pts[1::2]) / n), pts, 0.0
+
+    def set_rotation(self, i, pivot, orig, ang, deg):
+        kind, opts = self.meta[i]
+        if kind == "text":
+            opts["angle"] = ang - deg  # o Tk gira o texto no sentido anti-horario
+            self.canvas.itemconfigure(i, angle=opts["angle"])
+        else:
+            self.canvas.coords(i, *self.rotate_points(orig, pivot[0], pivot[1], deg))
+
+    def hit_resize_handle(self, x, y):
+        if not (self.selected and self.canvas.type(self.selected)):
+            return None
+        for side, hx, hy in self.res_handles:
+            if abs(x - hx) <= 8 and abs(y - hy) <= 8:
+                return side
+        return None
+
+    def begin_resize(self, side, x, y):
+        pts = list(self.canvas.coords(self.selected))
+        xs, ys = pts[0::2], pts[1::2]
+        self.resz = dict(item=self.selected, side=side, orig=pts, press=(x, y),
+                         box=(min(xs), min(ys), max(xs), max(ys)))
+
+    def drag_resize(self, x, y):
+        r = self.resz
+        bx0, by0, bx1, by1 = r["box"]
+        dx, dy = x - r["press"][0], y - r["press"][1]
+        nx0, ny0, nx1, ny1 = bx0, by0, bx1, by1
+        side = r["side"]
+        if "w" in side:
+            nx0 = bx0 + dx
+        if "e" in side:
+            nx1 = bx1 + dx
+        if "n" in side:
+            ny0 = by0 + dy
+        if "s" in side:
+            ny1 = by1 + dy
+
+        def scale(old0, old1, new0, new1):
+            if old1 - old0 < 1e-6:  # sem extensao nesse eixo (ex.: linha horizontal)
+                return 1.0
+            ext = new1 - new0
+            if abs(ext) < 4:
+                ext = 4 if ext >= 0 else -4
+            return ext / (old1 - old0)
+
+        sx, sy = scale(bx0, bx1, nx0, nx1), scale(by0, by1, ny0, ny1)
+        ax, ay = nx0, ny0
+        out = []
+        for px, py in zip(r["orig"][0::2], r["orig"][1::2]):
+            out += [ax + (px - bx0) * sx, ay + (py - by0) * sy]
+        self.canvas.coords(r["item"], *out)
+        self.moved = self.moved or abs(dx) + abs(dy) > 2
+        self.canvas.delete("selbox")
+        self.show_selection()
+
+    def hit_rot_handle(self, x, y):
+        if not (self.rot_handle and self.selected and self.canvas.type(self.selected)):
+            return False
+        hx, hy = self.rot_handle
+        return (x - hx) ** 2 + (y - hy) ** 2 <= 12 ** 2
+
+    def begin_rotate(self, x, y):
+        i, pivot, orig, ang = self.prepare_rotation(self.selected)
+        self.selected = i
+        self.rot = dict(item=i, pivot=pivot, orig=orig, ang=ang,
+                        a0=math.atan2(y - pivot[1], x - pivot[0]))
+
+    def drag_rotate(self, x, y, shift):
+        r = self.rot
+        deg = math.degrees(math.atan2(y - r["pivot"][1], x - r["pivot"][0]) - r["a0"])
+        if shift:
+            deg = round(deg / ROT_STEP) * ROT_STEP
+        self.set_rotation(r["item"], r["pivot"], r["orig"], r["ang"], deg)
+        self.moved = self.moved or abs(deg) > 0.5
+        self.canvas.delete("selbox")
+        self.show_selection()
+
+    def rotate_selected(self, deg):
+        i, pivot, orig, ang = self.prepare_rotation(self.selected)
+        self.selected = i
+        self.set_rotation(i, pivot, orig, ang, deg)
+        self.canvas.delete("selbox")
+        self.show_selection()
+        self.schedule_checkpoint()
 
     def delete_selected(self):
         if self.text_widget is not None:
@@ -754,35 +1170,82 @@ class Overdraw:
 
     # ------------------------------------------------------------ text
     def start_text(self, x, y):
+        """Texto direto na tela: sem caixa, so o cursor piscando."""
         size = self.width
-        dark = self.color.lower() in ("#ffffff", "#fcc419")
-        w = tk.Text(self.canvas, width=14, height=1, font=(UI_FONT, size), wrap="none",
-                    fg=self.color, bg="#1e1e1e" if dark else "#ffffff",
-                    insertbackground=self.color, relief="solid", bd=1, undo=True)
-        self.text_widget = w
+        c = self.canvas
+        item = c.create_text(x + 4, y + 2, text="", fill=self.color, anchor="nw",
+                             font=(UI_FONT, size), tags="textedit")
+        self.text_widget = item  # id do item que esta sendo editado
         self.text_pos = (x, y, size, self.color)
-        self.canvas.create_window(x, y, window=w, anchor="nw", tags="textwin")
-        w.bind("<Control-Return>", lambda e: self.commit_text() or "break")
-        w.bind("<Escape>", lambda e: self.commit_text() or "break")
-        w.bind("<KeyRelease>", self.fit_text)
-        w.focus_set()
+        c.configure(insertbackground=self.color, insertwidth=2,
+                    insertontime=550, insertofftime=350)
+        c.focus_set()
+        c.focus(item)
+        c.icursor(item, 0)
 
-    def fit_text(self, _=None):
-        w = self.text_widget
-        if not w:
+    def on_text_key(self, e):
+        item = self.text_widget
+        if item is None:
             return
-        lines = w.get("1.0", "end-1c").split("\n")
-        w.configure(height=len(lines), width=max(14, max(len(l) for l in lines) + 2))
+        c = self.canvas
+        ks = e.keysym
+        ctrl = bool(e.state & 0x4)
+        txt = c.itemcget(item, "text")
+        idx = c.index(item, "insert")
+        before = txt[:idx]
+        line = before.count("\n")
+        col = idx - (before.rfind("\n") + 1)
+        lines = txt.split("\n")
+
+        def at(ln, cl):
+            ln = max(0, min(ln, len(lines) - 1))
+            return sum(len(l) + 1 for l in lines[:ln]) + min(cl, len(lines[ln]))
+
+        if ks == "Escape":
+            self.commit_text()
+        elif ks in ("Return", "KP_Enter"):
+            if ctrl:
+                self.commit_text()
+            else:
+                c.insert(item, "insert", "\n")
+        elif ctrl and ks in ("v", "V"):
+            try:
+                c.insert(item, "insert", self.root.clipboard_get().replace("\r\n", "\n"))
+            except tk.TclError:
+                pass
+        elif ks == "BackSpace":
+            if idx > 0:
+                c.dchars(item, idx - 1)
+        elif ks == "Delete":
+            if idx < len(txt):
+                c.dchars(item, idx)
+        elif ks == "Left":
+            c.icursor(item, max(0, idx - 1))
+        elif ks == "Right":
+            c.icursor(item, min(len(txt), idx + 1))
+        elif ks == "Home":
+            c.icursor(item, at(line, 0))
+        elif ks == "End":
+            c.icursor(item, at(line, len(lines[line])))
+        elif ks == "Up":
+            c.icursor(item, at(line - 1, col))
+        elif ks == "Down":
+            c.icursor(item, at(line + 1, col))
+        elif e.char and e.char >= " " and e.char != "\x7f":  # tambem cobre AltGr e acentos
+            c.insert(item, "insert", e.char)
+        else:
+            return  # outros atalhos (Ctrl+S, Tab...) seguem o fluxo normal
+        return "break"
 
     def commit_text(self):
-        w = self.text_widget
-        if not w:
+        item = self.text_widget
+        if item is None:
             return
-        txt = w.get("1.0", "end-1c").rstrip()
+        txt = self.canvas.itemcget(item, "text").rstrip()
         x, y, size, color = self.text_pos
         self.text_widget = None
-        self.canvas.delete("textwin")
-        w.destroy()
+        self.canvas.focus("")
+        self.canvas.delete(item)
         if txt:
             self.add("text", [x + 4, y + 2], text=txt, fill=color, anchor="nw",
                      font=(UI_FONT, size))
@@ -828,23 +1291,146 @@ class Overdraw:
             self.checkpoint()
 
     # ------------------------------------------------------------ save
-    def save(self):
+    def grab_canvas(self, box=None):
+        """Captura a tela congelada com os desenhos (sem a barra lateral)."""
         self.commit_text()
         self.canvas.delete("selbox")
+        self.canvas.delete("snip")
         was_visible = self.sidebar_visible
         if was_visible:
             self.side.place_forget()
         self.root.update()
         time.sleep(0.05)
         x, y = self.canvas.winfo_rootx(), self.canvas.winfo_rooty()
-        img = ImageGrab.grab(bbox=(x, y, x + self.canvas.winfo_width(), y + self.canvas.winfo_height()),
-                             all_screens=True)
+        w, h = self.canvas.winfo_width(), self.canvas.winfo_height()
+        if box:
+            x0, y0, x1, y1 = box
+            bbox = (x + max(0, x0), y + max(0, y0), x + min(w, x1), y + min(h, y1))
+        else:
+            bbox = (x, y, x + w, y + h)
+        img = ImageGrab.grab(bbox=bbox, all_screens=True)
         if was_visible:
             self.side.place(x=12, rely=0.5, anchor="w")
+        return img
+
+    def save_image(self, img):
         os.makedirs(SAVE_DIR, exist_ok=True)
         path = os.path.join(SAVE_DIR, time.strftime("overdraw_%Y%m%d_%H%M%S.png"))
         img.save(path)
+        return path
+
+    def save(self):
+        path = self.save_image(self.grab_canvas())
         self.toast(f"Salvo em {path}")
+
+    def copy_image(self, img):
+        try:
+            hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id()) if IS_WIN else None
+            return clipboard_copy(img, hwnd)
+        except Exception:
+            self.log_error()
+            return False
+
+    def copy_all(self):
+        """Ctrl+C: copia a tela inteira com os desenhos e continua aberto."""
+        if self.text_widget is not None:
+            return
+        ok = self.copy_image(self.grab_canvas())
+        self.toast("Print copiado. Cole com Ctrl+V" if ok else "Nao consegui copiar o print")
+
+    def start_snip(self):
+        if self.root.state() == "withdrawn":
+            self.show()
+        self.set_tool("snip")
+
+    def finish_snip(self, x, y):
+        x0, y0 = self.start
+        self.canvas.delete(self.snip_item)
+        self.snip_item = None
+        if abs(x - x0) < 5 or abs(y - y0) < 5:
+            return
+        img = self.grab_canvas((min(x0, x), min(y0, y), max(x0, x), max(y0, y)))
+        ok = self.copy_image(img)
+        self.hide()
+        self.show_popup(img, ok)
+
+    def show_popup(self, img, ok):
+        """Miniatura no canto da tela, como a do Windows: copiar de novo, salvar ou fechar."""
+        if self.popup is not None:
+            self.popup.destroy()
+        pop = self.popup = tk.Toplevel(self.root)
+        pop.overrideredirect(True)
+        pop.attributes("-topmost", True)
+        pop.configure(bg=PANEL, padx=10, pady=10)
+        thumb = img.copy()
+        thumb.thumbnail((320, 200))
+        pop.photo = ImageTk.PhotoImage(thumb)
+        tk.Label(pop, image=pop.photo, bg=PANEL, bd=0).pack()
+        status = tk.Label(pop, text="Print copiado. Cole com Ctrl+V" if ok else "Nao consegui copiar o print",
+                          bg=PANEL, fg=PANEL_FG, font=(UI_FONT, 10, "bold"), wraplength=320)
+        status.pack(pady=(8, 6))
+
+        def close(_=None):
+            if self.popup is pop:
+                self.popup = None
+            pop.destroy()
+
+        def again():
+            status.configure(text="Copiado" if self.copy_image(img) else "Nao consegui copiar o print")
+
+        def save():
+            status.configure(text=f"Salvo em {self.save_image(img)}")
+
+        row = tk.Frame(pop, bg=PANEL)
+        row.pack(fill="x")
+        for text, cmd in (("Copiar", again), ("Salvar PNG", save), ("Fechar", close)):
+            tk.Button(row, text=text, command=cmd, bg=PANEL_BTN, fg=PANEL_FG, relief="flat", bd=0,
+                      activebackground=PANEL_ACTIVE, activeforeground="white", padx=8, pady=4,
+                      font=(UI_FONT, 10), cursor="hand2", takefocus=0
+                      ).pack(side="left", expand=True, fill="x", padx=1)
+        pop.update_idletasks()
+        mx0, my0, mx1, my1 = active_monitor_rect()
+        pop.geometry(f"+{mx1 - pop.winfo_reqwidth() - 20}+{my1 - pop.winfo_reqheight() - 70}")
+        job = [pop.after(10000, close)]
+        pop.bind("<Enter>", lambda e: job and pop.after_cancel(job[0]))
+        pop.bind("<Leave>", lambda e: job.__setitem__(0, pop.after(4000, close)))
+
+
+# --------------------------------------------------------------- bandeja
+_tray = None
+
+
+def resource_path(rel):
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, rel)
+
+
+def start_tray(q):
+    """Icone na area de notificacao (ao lado do relogio). Clique abre/fecha o
+    desenho; o menu tem Sair. Se pystray nao estiver disponivel, o Overdraw
+    segue funcionando so pelo atalho."""
+    global _tray
+    try:
+        import pystray
+        from PIL import Image
+        img = Image.open(resource_path(os.path.join("assets", "app", "overdraw.png")))
+        menu = pystray.Menu(
+            pystray.MenuItem(f"Abrir/fechar desenho ({HOTKEY})", lambda *_: q.put("toggle"), default=True),
+            pystray.MenuItem("Tirar print da área", lambda *_: q.put("snip")),
+            pystray.MenuItem("Sair", lambda *_: q.put("quit")),
+        )
+        _tray = pystray.Icon("Overdraw", img, "Overdraw", menu)
+        _tray.run_detached()
+    except Exception:
+        _tray = None
+
+
+def stop_tray():
+    if _tray is not None:
+        try:
+            _tray.stop()
+        except Exception:
+            pass
 
 
 def main():
@@ -877,6 +1463,7 @@ def main():
         else:
             print(aviso, file=sys.stderr)
         return
+    start_tray(app.q)
     if not IS_WIN:
         signal.signal(signal.SIGUSR1, lambda *_: app.q.put("toggle"))
     if "--show" in sys.argv:

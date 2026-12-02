@@ -1,6 +1,6 @@
 #!/bin/sh
 set -e
-DIR=$(cd "$(dirname "$0")" && pwd)
+DIR=$(cd "$(dirname "$0")/.." && pwd)
 PYTHON=$(command -v python3 || true)
 if [ -z "$PYTHON" ] || ! "$PYTHON" -c "import tkinter, PIL, Xlib" 2>/dev/null; then
     echo "Faltam dependencias. Instale: sudo apt install python3-tk && pip install -r requirements.txt" >&2
