@@ -55,6 +55,7 @@ TOOLS = [  # (id, rotulo, tecla)
     ("triangle", "△  Triângulo", "g"),
     ("marker", "▬  Marca-texto", "m"),
     ("snip", "✂  Print da área", "s"),
+    ("picker", "◐  Conta-gotas", "i"),
 ]
 
 # atalhos numericos e extras, iguais aos do Excalidraw
@@ -236,6 +237,7 @@ class Overdraw:
         self.text_widget = None
         self.text_pos = None
         self.shot = None
+        self.prev_tool = "pen"  # ferramenta de antes do conta-gotas
         self.sidebar_visible = True
 
         root.withdraw()
@@ -342,10 +344,13 @@ class Overdraw:
     # ------------------------------------------------------------ settings
     def set_tool(self, t):
         self.commit_text()
+        if t == "picker" and self.tool != "picker":
+            self.prev_tool = self.tool
         self.tool = t
         self.selected = None
         self.canvas.configure(cursor="arrow" if t == "select" else
-                              "xterm" if t == "text" else "crosshair")
+                              "xterm" if t == "text" else
+                              "target" if t == "picker" else "crosshair")
         self.refresh_ui()
 
     def set_color(self, c):
@@ -389,7 +394,7 @@ class Overdraw:
         return self.on_ctrl_wheel_steps(1 if e.delta > 0 else -1)
 
     def on_ctrl_wheel_steps(self, steps):
-        if self.tool == "snip":
+        if self.tool in ("snip", "picker"):
             return "break"
         if self.tool == "select":
             if self.selected and self.canvas.type(self.selected):
@@ -732,6 +737,8 @@ class Overdraw:
         elif t == "snip":
             self.snip_item = self.canvas.create_rectangle(x, y, x, y, outline="#5b5bd6", width=2,
                                                           dash=(5, 3), tags="snip")
+        elif t == "picker":
+            self.pick_pixel(x, y)
         elif t == "eraser":
             self.erase_at(x, y)
         elif t == "text":
@@ -792,6 +799,16 @@ class Overdraw:
         self.resz = None
 
     erased = False
+
+    def pick_pixel(self, x, y):
+        """Conta-gotas: a cor do pixel clicado (como aparece na tela, com os desenhos) vira a
+        cor ativa, e a ferramenta volta para a que estava em uso antes."""
+        rx, ry = self.canvas.winfo_rootx() + x, self.canvas.winfo_rooty() + y
+        px = ImageGrab.grab(bbox=(rx, ry, rx + 1, ry + 1), all_screens=True).convert("RGB").getpixel((0, 0))
+        cor = "#%02x%02x%02x" % px
+        self.set_tool(self.prev_tool)
+        self.set_color(cor)
+        self.toast(f"Cor {cor}")
 
     def item_at(self, x, y):
         hits = [i for i in self.canvas.find_overlapping(x - 5, y - 5, x + 5, y + 5)

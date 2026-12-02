@@ -30,7 +30,7 @@ Funciona no **Windows**, em Python com Tkinter. Avisa na bandeja quando sai uma 
 | --- | --- |
 | Atalho global | Abrir e fechar o Overdraw de qualquer programa (padrão `F8`) |
 | Aviso de atualização | Ao abrir (e a cada 24 h), confere a última release no GitHub e avisa pelo ícone da bandeja |
-| Ferramentas | Caneta, marca-texto, linha, seta, retângulo, elipse, triângulo, losango, texto, borracha e laser |
+| Ferramentas | Caneta, marca-texto, linha, seta, retângulo, elipse, triângulo, losango, texto, borracha, laser e conta-gotas |
 | Seleção | Selecionar, mover, redimensionar e apagar desenhos |
 | Cores e espessura | 8 cores prontas e seletor de cor. A espessura muda com `Ctrl+scroll` |
 | Fundo | Desenhar sobre a tela capturada ou sobre fundo liso (branco, escuro, verde ou outra cor) |
@@ -65,6 +65,7 @@ Os atalhos das ferramentas seguem o Excalidraw (a tecla e o número aparecem em 
 | Borracha | `E` ou `0` |
 | Laser | `K`: um canetão que desaparece sozinho um pouco depois de soltar o mouse. Cor da barra lateral e espessura no `Ctrl+scroll` |
 | Triângulo, marca-texto, print de área | `G`, `M`, `S` |
+| Conta-gotas | `I`: clique em qualquer ponto da tela e a cor dele vira a cor ativa; a ferramenta volta para a que estava em uso |
 
 Outros atalhos:
 
