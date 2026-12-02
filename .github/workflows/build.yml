@@ -1,0 +1,49 @@
+name: build
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag da release que recebe o instalador"
+        default: "v1.0"
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Gera o instalador
+        shell: cmd
+        run: |
+          set PYVER=-3.12
+          call scripts\build.bat
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Overdraw-Setup
+          path: installer/Overdraw-Setup.exe
+
+      - name: Anexa na release
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag || github.event.release.tag_name }}
+        run: |
+          versao=$(grep -oP '^VERSION = "\K[^"]+' overdraw.py)
+          if [ "v$versao" != "$TAG" ]; then
+            echo "VERSION ($versao) em overdraw.py nao bate com a tag $TAG"
+            exit 1
+          fi
+          gh release upload "$TAG" installer/Overdraw-Setup.exe --clobber
