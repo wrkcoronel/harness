@@ -121,7 +121,7 @@ Cria um atalho na pasta Inicializar e abre ao entrar na sessão. Não é um serv
 
 ## Atualizações
 
-Ao iniciar, e depois a cada 24 h, o Overdraw consulta a última release do GitHub. Se a versão for maior que a do app, o ícone da bandeja mostra um aviso (uma vez por versão) e o menu ganha o item "Atualizar para vX.Y", que abre a página da release.
+Ao iniciar, e depois a cada 24 h, o Overdraw consulta a última release do GitHub. Se a versão for maior que a do app, o ícone da bandeja mostra um aviso (uma vez por versão) e o menu ganha o item "Atualizar para vX.Y". Um clique nele baixa o `Overdraw-Setup.exe` da release (conferindo o SHA-256 que o GitHub informa), roda o instalador em modo silencioso e o Overdraw reabre já na versão nova. Se o download falhar, ou se o app estiver rodando pelo `.py`, abre a página da release.
 
 Para lançar uma versão nova, mude `VERSION` em [`overdraw.py`](overdraw.py) e `AppVersion` em [`scripts/overdraw.iss`](scripts/overdraw.iss), gere o instalador e publique a release com a tag `vX.Y` e o `Overdraw-Setup.exe` anexado.
 

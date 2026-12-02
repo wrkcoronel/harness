@@ -1275,7 +1275,8 @@ class Overdraw:
 
 # --------------------------------------------------------------- bandeja
 _tray = None
-_update = {"tag": None, "url": None}  # preenchido quando ha release mais nova
+_update = {"tag": None, "url": None, "asset": None}  # preenchido quando ha release mais nova
+SETUP_NAME = "Overdraw-Setup.exe"
 CHECK_EVERY = 24 * 3600  # segundos entre checagens com o app aberto
 
 
@@ -1286,6 +1287,21 @@ def _ver(tag):
 def _seen_path():
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
     return os.path.join(base, "Overdraw", "ultimo_aviso.txt")
+
+
+def _find_setup(release):
+    """Instalador anexado na release: {"url", "sha256"} ou None. So aceita https do GitHub."""
+    from urllib.parse import urlparse
+    for a in release.get("assets", []):
+        if a.get("name") != SETUP_NAME:
+            continue
+        u = urlparse(a.get("browser_download_url", ""))
+        if u.scheme == "https" and u.hostname and (
+                u.hostname == "github.com" or u.hostname.endswith(".githubusercontent.com")):
+            digest = a.get("digest") or ""
+            sha = digest[7:].lower() if digest.startswith("sha256:") else None
+            return {"url": a["browser_download_url"], "sha256": sha}
+    return None
 
 
 def check_update():
@@ -1302,7 +1318,7 @@ def check_update():
         tag, url = data["tag_name"], data["html_url"]
         if _ver(tag) <= _ver(VERSION):
             return
-        _update["tag"], _update["url"] = tag, url
+        _update["tag"], _update["url"], _update["asset"] = tag, url, _find_setup(data)
         if _tray is None:
             return
         _tray.update_menu()
@@ -1318,6 +1334,42 @@ def check_update():
             f.write(tag)
     except Exception:
         pass
+
+
+def apply_update():
+    """Baixa o instalador da release e roda em modo silencioso: o Inno Setup fecha o
+    Overdraw, instala por cima e abre a versao nova. Se algo falhar (ou se estiver
+    rodando pelo .py, sem instalacao), abre a pagina da release."""
+    import hashlib
+    import subprocess
+    import tempfile
+    import urllib.request
+    asset = _update["asset"]
+    if not asset or not getattr(sys, "frozen", False):
+        webbrowser.open(_update["url"])
+        return
+    try:
+        if _tray is not None:
+            _tray.notify(f"Baixando a versão {_update['tag']}…", "Overdraw")
+        dest = os.path.join(tempfile.mkdtemp(prefix="overdraw-"), SETUP_NAME)
+        req = urllib.request.Request(asset["url"], headers={"User-Agent": "Overdraw"})
+        sha = hashlib.sha256()
+        with urllib.request.urlopen(req, timeout=30) as r, open(dest, "wb") as f:
+            while True:
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
+                sha.update(chunk)
+        if asset["sha256"] and sha.hexdigest() != asset["sha256"]:
+            raise ValueError("hash do instalador nao confere")
+        # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: o instalador segue vivo quando fechar o app
+        subprocess.Popen([dest, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
+                         creationflags=0x00000008 | 0x00000200, close_fds=True)
+    except Exception:
+        if _tray is not None:
+            _tray.notify("Não consegui atualizar sozinho. Abrindo a página da release.", "Overdraw")
+        webbrowser.open(_update["url"])
 
 
 def _update_loop():
@@ -1349,7 +1401,7 @@ def start_tray(q):
             pystray.MenuItem(f"Abrir/fechar desenho ({HOTKEY})", lambda *_: q.put("toggle"), default=True),
             pystray.MenuItem("Tirar print da área", lambda *_: q.put("snip")),
             pystray.MenuItem(lambda item: f"Atualizar para {_update['tag']}",
-                             lambda *_: webbrowser.open(_update["url"]),
+                             lambda *_: threading.Thread(target=apply_update, daemon=True).start(),
                              visible=lambda item: _update["url"] is not None),
             pystray.MenuItem("Sair", lambda *_: q.put("quit")),
         )
