@@ -4,12 +4,11 @@
 
 **Desenhe por cima da tela com um atalho.**
 
-Ferramenta de anotações estilo Excalidraw para Windows e Linux: aperte F8, a tela é congelada e você desenha em cima, sem abrir outro programa.
+Ferramenta de anotações estilo Excalidraw para Windows: aperte F8, a tela é congelada e você desenha em cima, sem abrir outro programa.
 
 ![Python](https://img.shields.io/badge/Python-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Tkinter](https://img.shields.io/badge/Tkinter-FF6F00?style=flat-square)
 ![Windows](https://img.shields.io/badge/Windows-0078D6?style=flat-square&logo=windows&logoColor=white)
-![Linux](https://img.shields.io/badge/Linux-FCC624?style=flat-square&logo=linux&logoColor=black)
 
 [Funcionalidades](#funcionalidades) · [Como funciona](#como-funciona) · [Desenvolvimento](#desenvolvimento-local)
 
@@ -23,14 +22,14 @@ Ferramenta de anotações estilo Excalidraw para Windows e Linux: aperte F8, a t
 
 O Overdraw (arquivo `overdraw.py`) captura a tela no momento em que o atalho global é acionado e abre uma camada de desenho por cima dela. Dá para riscar, apontar e explicar algo na própria tela e salvar o resultado em PNG, útil em reuniões, apresentações e suporte.
 
-Funciona no **Windows** e no **Linux (X11)**, em Python com Tkinter.
+Funciona no **Windows**, em Python com Tkinter. Avisa na bandeja quando sai uma versão nova.
 
 ## Funcionalidades
 
 | Recurso | O que permite fazer |
 | --- | --- |
 | Atalho global | Abrir e fechar o Overdraw de qualquer programa (padrão `F8`) |
-| Multiplataforma | Windows e Linux (X11), com o mesmo `overdraw.py` |
+| Aviso de atualização | Ao abrir (e a cada 24 h), confere a última release no GitHub e avisa pelo ícone da bandeja |
 | Ferramentas | Caneta, marca-texto, linha, seta, retângulo, elipse, triângulo, losango, texto, borracha e laser |
 | Seleção | Selecionar, mover, redimensionar e apagar desenhos |
 | Cores e espessura | 8 cores prontas e seletor de cor. A espessura muda com `Ctrl+scroll` |
@@ -95,28 +94,16 @@ Outros atalhos:
 
 ## Desenvolvimento local
 
-Requer **Python 3** com Tkinter.
-
-**Windows** (o Tkinter já vem no instalador oficial):
+Requer **Python 3** para Windows (o Tkinter já vem no instalador oficial).
 
 ```powershell
 pip install -r requirements.txt
 pythonw overdraw.py
 ```
 
-**Linux** (X11):
+Também dá para abrir pelo [`scripts/start.bat`](scripts/start.bat). Para abrir o Overdraw já na inicialização, use `python overdraw.py --show`.
 
-```bash
-sudo apt install python3-tk
-pip install -r requirements.txt
-python3 overdraw.py
-```
-
-Também dá para abrir pelo [`scripts/start.bat`](scripts/start.bat) (Windows) ou pelo [`scripts/start.sh`](scripts/start.sh) (Linux). Para abrir o Overdraw já na inicialização, use `python overdraw.py --show`.
-
-Em Wayland puro não há atalho global nem captura de tela pelo X11. Nesse caso, rode pelo XWayland ou associe um atalho do sistema ao comando `kill -USR1 <pid>`, que abre e fecha o Overdraw.
-
-Para trocar o atalho ou a pasta de saída, edite `HOTKEY` e `SAVE_DIR` no topo de [`overdraw.py`](overdraw.py). Os PNGs vão para `~/Pictures/Overdraw` por padrão.
+Para trocar o atalho ou a pasta de saída, edite `HOTKEY` e `SAVE_DIR` no topo de [`overdraw.py`](overdraw.py). Os PNGs vão para `Imagens\Overdraw` por padrão.
 
 ## Instalador (Windows)
 
@@ -126,30 +113,28 @@ Para trocar o atalho ou a pasta de saída, edite `HOTKEY` e `SAVE_DIR` no topo d
 
 Para o Overdraw abrir sozinho e ficar esperando o `F8`:
 
-```bash
-./scripts/install.sh
-```
-
 ```powershell
 scripts\install.bat
 ```
 
-No Linux vira um serviço de usuário do systemd: inicia com a sessão gráfica e reinicia se cair (`systemctl --user status overdraw`). Em Wayland, abra e feche com `systemctl --user kill -s USR1 overdraw`.
+Cria um atalho na pasta Inicializar e abre ao entrar na sessão. Não é um serviço do sistema porque serviços não enxergam a área de trabalho nem recebem atalhos globais. Para remover, use `scripts\uninstall.bat`.
 
-No Windows cria um atalho na pasta Inicializar e abre ao entrar na sessão. Não é um serviço do sistema porque serviços não enxergam a área de trabalho nem recebem atalhos globais.
+## Atualizações
 
-Para remover, use `./scripts/uninstall.sh` ou `scripts\uninstall.bat`.
+Ao iniciar, e depois a cada 24 h, o Overdraw consulta a última release do GitHub. Se a versão for maior que a do app, o ícone da bandeja mostra um aviso (uma vez por versão) e o menu ganha o item "Atualizar para vX.Y". Um clique nele baixa o `Overdraw-Setup.exe` da release (conferindo o SHA-256 que o GitHub informa), roda o instalador em modo silencioso e o Overdraw reabre já na versão nova. Se o download falhar, ou se o app estiver rodando pelo `.py`, abre a página da release.
+
+Para lançar uma versão nova, mude `VERSION` em [`overdraw.py`](overdraw.py) e `AppVersion` em [`scripts/overdraw.iss`](scripts/overdraw.iss), gere o instalador e publique a release com a tag `vX.Y` e o `Overdraw-Setup.exe` anexado.
 
 ## Mapa do projeto
 
 ```text
 overdraw/
 ├── overdraw.py                       Aplicativo completo (atalho, ferramentas, bandeja e salvamento)
-├── requirements.txt                  Pillow, pystray (e python-xlib no Linux)
+├── requirements.txt                  Pillow e pystray
 ├── scripts/                          Abrir, instalar e gerar o executável
-│   ├── start.bat / start.sh          Abrir em segundo plano (Windows / Linux)
-│   ├── install.bat / install.sh      Abrir ao entrar na sessão (Windows) / serviço de usuário (Linux)
-│   ├── uninstall.bat / uninstall.sh  Desfazem a instalação
+│   ├── start.bat                     Abrir em segundo plano
+│   ├── install.bat                   Abrir ao entrar na sessão
+│   ├── uninstall.bat                 Desfaz a instalação
 │   ├── build.bat                     Gera dist/Overdraw.exe e o instalador
 │   └── overdraw.iss                  Script do instalador (Inno Setup)
 ├── assets/                           Ícones

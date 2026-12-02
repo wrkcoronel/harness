@@ -42,7 +42,8 @@ Name: "{autodesktop}\Overdraw"; Filename: "{app}\Overdraw.exe"; Tasks: desktopic
 Name: "{userstartup}\Overdraw"; Filename: "{app}\Overdraw.exe"; Tasks: autostart
 
 [Run]
-Filename: "{app}\Overdraw.exe"; Description: "Abrir o Overdraw agora"; Flags: nowait postinstall skipifsilent
+; sem skipifsilent: na atualizacao silenciosa feita pelo proprio app, ele reabre ja na versao nova
+Filename: "{app}\Overdraw.exe"; Description: "Abrir o Overdraw agora"; Flags: nowait postinstall
 
 [Code]
 // O Overdraw fica aberto em segundo plano (bandeja). Fecha antes de instalar, atualizar ou remover,
