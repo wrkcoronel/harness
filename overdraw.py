@@ -20,7 +20,7 @@ from tkinter import colorchooser, font as tkfont, messagebox
 
 from PIL import ImageGrab, ImageTk
 
-VERSION = "1.0"  # mesma versao do scripts/overdraw.iss e da tag da release no GitHub
+VERSION = "1.1.0"  # mesma versao do scripts/overdraw.iss e da tag da release no GitHub
 REPO = "wrkcoronel/overdraw"
 UI_FONT = "Segoe UI"
 
@@ -33,10 +33,11 @@ COLORS = ["#e03131", "#f08c00", "#fcc419", "#2f9e44",
 WIDTH_NAMES = ["Fino", "Médio", "Grosso"]
 # tamanhos iniciais e presets (Fino/Medio/Grosso) por ferramenta
 DEFAULT_SIZE = 4
-TOOL_SIZES = {"marker": 16, "text": 24, "eraser": 12, "laser": 14}
+TOOL_SIZES = {"marker": 16, "text": 24, "eraser": 12, "laser": 14, "blur": 12}  # blur: tamanho do bloco
 PRESETS = {"text": (16, 24, 36), "eraser": (6, 12, 24)}
 # limites e passo do Ctrl+scroll: (min, max, passo)
-SIZE_LIMITS = {"text": (8, 200, 2), "marker": (2, 120, 2), "eraser": (2, 200, 2), "laser": (2, 120, 2)}
+SIZE_LIMITS = {"text": (8, 200, 2), "marker": (2, 120, 2), "eraser": (2, 200, 2), "laser": (2, 120, 2),
+               "blur": (4, 60, 2)}
 DEFAULT_LIMITS = (1, 80, 1)
 ROT_STEP = 15  # graus por passo (Shift+scroll e Shift ao girar)
 BG_PRESETS = [("Branco", "#ffffff"), ("Escuro", "#1e1e1e"), ("Verde", "#0b8f3c")]
@@ -55,12 +56,15 @@ TOOLS = [  # (id, rotulo, tecla)
     ("triangle", "△  Triângulo", "g"),
     ("marker", "▬  Marca-texto", "m"),
     ("snip", "✂  Print da área", "s"),
+    ("picker", "◐  Conta-gotas", "i"),
+    ("blur", "▒  Embaçar (censurar)", "b"),
 ]
 
 # atalhos numericos e extras, iguais aos do Excalidraw
 TOOL_ALT = {"1": "select", "2": "rect", "3": "diamond", "4": "ellipse", "5": "arrow",
             "6": "line", "7": "pen", "x": "pen", "8": "text", "0": "eraser"}
 TOOL_NUM = {t: n for n, t in TOOL_ALT.items() if n.isdigit()}
+MARKER_STIPPLE = "gray25"  # quanto do marca-texto cobre a tela: gray12 (leve), gray25, gray50 (forte)
 LASER_HOLD = 1.0  # segundos que o traco fica visivel depois de soltar o mouse
 LASER_FADE = 0.6  # segundos que ele leva para sumir
 
@@ -96,6 +100,40 @@ def _monitor_win():
     return r.left, r.top, r.right, r.bottom
 
 
+# ----------------------------------------------------------------- embacar
+def blur_region(img, block):
+    """Pixeliza em blocos de `block` px e suaviza: ilegivel, mas com cara de desfoque."""
+    from PIL import Image, ImageFilter
+    w, h = img.size
+    block = max(2, min(int(block), max(2, min(w, h) // 2)))
+    small = img.convert("RGB").resize((max(1, w // block), max(1, h // block)),
+                                      Image.Resampling.BILINEAR)
+    mosaico = small.resize((w, h), Image.Resampling.NEAREST)
+    return ImageTk.PhotoImage(mosaico.filter(ImageFilter.GaussianBlur(block / 2)))
+
+
+# ----------------------------------------------------------------- erros
+def log_exception():
+    """Grava o traceback atual em %LOCALAPPDATA%\\Overdraw\\erro.log. Nunca levanta erro."""
+    try:
+        import traceback
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        os.makedirs(os.path.join(base, "Overdraw"), exist_ok=True)
+        with open(os.path.join(base, "Overdraw", "erro.log"), "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S") + "\n" + traceback.format_exc() + "\n")
+    except Exception:
+        pass
+
+
+def notify_error(msg):
+    """Mostra o erro na bandeja, para nao falhar em silencio."""
+    if _tray is not None:
+        try:
+            _tray.notify(msg, "Overdraw")
+        except Exception:
+            pass
+
+
 # ----------------------------------------------------------------- hotkey
 def parse_hotkey(text):
     mods = {"alt": 0x1, "ctrl": 0x2, "shift": 0x4, "win": 0x8}
@@ -123,7 +161,14 @@ def start_hotkey_thread(q, ok_event, result):
         if not result["ok"]:
             return
         msg = ctypes.wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+        while True:
+            r = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+            if r == 0:  # WM_QUIT
+                break
+            if r == -1:  # erro: nao gira em falso, registra e tenta de novo
+                log_exception()
+                time.sleep(0.5)
+                continue
             if msg.message == 0x0312:  # WM_HOTKEY
                 q.put("toggle")
 
@@ -206,6 +251,9 @@ class Overdraw:
         self.text_widget = None
         self.text_pos = None
         self.shot = None
+        self.shot_img = None  # captura original (PIL), usada pelo embacador
+        self.blur_item = None  # retangulo tracejado enquanto arrasta
+        self.prev_tool = "pen"  # ferramenta de antes do conta-gotas
         self.sidebar_visible = True
 
         root.withdraw()
@@ -299,7 +347,8 @@ class Overdraw:
         for w, b in zip(self.presets(), self.width_btns):
             b.configure(bg=PANEL_ACTIVE if w == self.width else PANEL_BTN)
         kind = "TAMANHO DO TEXTO" if self.tool == "text" else \
-               "TAMANHO DA BORRACHA" if self.tool == "eraser" else "ESPESSURA"
+               "TAMANHO DA BORRACHA" if self.tool == "eraser" else \
+               "TAMANHO DO BLOCO" if self.tool == "blur" else "ESPESSURA"
         if self.tool in PRESETS:
             self.size_lbl.pack(fill="x", pady=(8, 2), before=self.fill_btn)
             self.size_row.pack(fill="x", before=self.fill_btn)
@@ -312,10 +361,13 @@ class Overdraw:
     # ------------------------------------------------------------ settings
     def set_tool(self, t):
         self.commit_text()
+        if t == "picker" and self.tool != "picker":
+            self.prev_tool = self.tool
         self.tool = t
         self.selected = None
         self.canvas.configure(cursor="arrow" if t == "select" else
-                              "xterm" if t == "text" else "crosshair")
+                              "xterm" if t == "text" else
+                              "target" if t == "picker" else "crosshair")
         self.refresh_ui()
 
     def set_color(self, c):
@@ -359,7 +411,7 @@ class Overdraw:
         return self.on_ctrl_wheel_steps(1 if e.delta > 0 else -1)
 
     def on_ctrl_wheel_steps(self, steps):
-        if self.tool == "snip":
+        if self.tool in ("snip", "picker"):
             return "break"
         if self.tool == "select":
             if self.selected and self.canvas.type(self.selected):
@@ -426,12 +478,15 @@ class Overdraw:
         if self.tool == "text":
             c.create_text(px + 14, py, text="Aa", fill=self.color, anchor="w",
                           font=(UI_FONT, w), tags="preview")
+        elif self.tool == "blur":
+            c.create_rectangle(px - w, py - w, px + w, py + w, outline="#e03131", width=2,
+                               tags="preview")
         else:
             r = max(w / 2, 1)
             c.create_oval(px - r, py - r, px + r, py + r, tags="preview",
                           outline="#888888" if self.tool == "eraser" else self.color,
                           fill="" if self.tool == "eraser" else self.color,
-                          stipple="gray50" if self.tool == "marker" else "")
+                          stipple=MARKER_STIPPLE if self.tool == "marker" else "")
         self.flash_label(f"{self.size_lbl.cget('text').split('  ·  ')[0].capitalize()}: {w}",
                          px, py)
         if self.preview_job:
@@ -501,19 +556,21 @@ class Overdraw:
                 except Exception:
                     # nao deixa um erro derrubar o loop do atalho
                     self.log_error()
+                    notify_error("Não consegui abrir o desenho. Detalhes em %LOCALAPPDATA%\\Overdraw\\erro.log")
                     try:
                         self.root.withdraw()
                     except Exception:
                         pass
         except queue.Empty:
             pass
-        self.root.after(40, self.poll)
+        except Exception:
+            log_exception()
+        finally:
+            # sempre reagenda: se o loop parar, o app fica vivo mas surdo ao atalho
+            self.root.after(40, self.poll)
 
     def log_error(self):
-        import traceback
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "erro.log")
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M:%S") + "\n" + traceback.format_exc() + "\n")
+        log_exception()
 
     def toggle(self):
         if self.root.state() == "withdrawn":
@@ -525,6 +582,7 @@ class Overdraw:
         x0, y0, x1, y1 = active_monitor_rect()
         img = ImageGrab.grab(bbox=(x0, y0, x1, y1), all_screens=True)
         self.shot = ImageTk.PhotoImage(img)
+        self.shot_img = img
         self.clear(record=False)
         self.history, self.hidx = [[]], 0
         self.set_bg(self.bg_color)
@@ -620,7 +678,7 @@ class Overdraw:
     def add(self, kind, coords, **opts):
         fn = {"line": self.canvas.create_line, "rect": self.canvas.create_rectangle,
               "oval": self.canvas.create_oval, "poly": self.canvas.create_polygon,
-              "text": self.canvas.create_text}[kind]
+              "text": self.canvas.create_text, "blur": self.canvas.create_image}[kind]
         iid = fn(*coords, **opts, tags="obj")
         self.meta[iid] = (kind, opts)
         return iid
@@ -678,7 +736,7 @@ class Overdraw:
         elif t == "marker":
             self.pts = [x, y, x + 0.01, y + 0.01]
             self.cur = self.add("line", self.pts, fill=self.color, width=self.width,
-                                capstyle="butt", joinstyle="round", smooth=True, stipple="gray50")
+                                capstyle="butt", joinstyle="round", smooth=True, stipple=MARKER_STIPPLE)
         elif t in ("line", "arrow", "rect", "ellipse", "triangle", "diamond"):
             kind = {"line": "line", "arrow": "line", "rect": "rect",
                     "ellipse": "oval", "triangle": "poly", "diamond": "poly"}[t]
@@ -700,6 +758,11 @@ class Overdraw:
         elif t == "snip":
             self.snip_item = self.canvas.create_rectangle(x, y, x, y, outline="#5b5bd6", width=2,
                                                           dash=(5, 3), tags="snip")
+        elif t == "picker":
+            self.pick_pixel(x, y)
+        elif t == "blur":
+            self.blur_item = self.canvas.create_rectangle(x, y, x, y, outline="#e03131", width=2,
+                                                          dash=(5, 3), tags="blurbox")
         elif t == "eraser":
             self.erase_at(x, y)
         elif t == "text":
@@ -729,6 +792,8 @@ class Overdraw:
             self.laser_extend(x, y)
         elif t == "snip" and self.snip_item:
             self.canvas.coords(self.snip_item, *self.start, x, y)
+        elif t == "blur" and self.blur_item:
+            self.canvas.coords(self.blur_item, *self.start, x, y)
         elif t == "eraser":
             self.erase_at(x, y)
         self.last = (x, y)
@@ -740,6 +805,9 @@ class Overdraw:
             return
         if t == "snip" and self.snip_item:
             self.finish_snip(e.x, e.y)
+            return
+        if t == "blur" and self.blur_item:
+            self.finish_blur(e.x, e.y)
             return
         if self.cur:
             x0, y0 = self.start
@@ -761,9 +829,37 @@ class Overdraw:
 
     erased = False
 
+    def finish_blur(self, x, y):
+        """Cola, por cima da regiao arrastada, a captura original pixelizada. Nao da para
+        mover depois (o conteudo e da posicao original); desfaz com Ctrl+Z ou a borracha."""
+        x0, y0 = self.start
+        self.canvas.delete(self.blur_item)
+        self.blur_item = None
+        if self.bg_color is not None or self.shot_img is None:
+            self.toast("Embaçar só funciona sobre a tela capturada (Fundo: Tela)")
+            return
+        W, H = self.shot_img.size
+        left, top = max(0, int(min(x0, x))), max(0, int(min(y0, y)))
+        right, bottom = min(W, int(max(x0, x))), min(H, int(max(y0, y)))
+        if right - left < 6 or bottom - top < 6:
+            return
+        foto = blur_region(self.shot_img.crop((left, top, right, bottom)), self.width)
+        self.add("blur", [left, top], image=foto, anchor="nw")
+        self.checkpoint()
+
+    def pick_pixel(self, x, y):
+        """Conta-gotas: a cor do pixel clicado (como aparece na tela, com os desenhos) vira a
+        cor ativa, e a ferramenta volta para a que estava em uso antes."""
+        rx, ry = self.canvas.winfo_rootx() + x, self.canvas.winfo_rooty() + y
+        px = ImageGrab.grab(bbox=(rx, ry, rx + 1, ry + 1), all_screens=True).convert("RGB").getpixel((0, 0))
+        cor = "#%02x%02x%02x" % px
+        self.set_tool(self.prev_tool)
+        self.set_color(cor)
+        self.toast(f"Cor {cor}")
+
     def item_at(self, x, y):
         hits = [i for i in self.canvas.find_overlapping(x - 5, y - 5, x + 5, y + 5)
-                if "obj" in self.canvas.gettags(i)]
+                if "obj" in self.canvas.gettags(i) and self.meta.get(i, ("",))[0] != "blur"]
         return hits[-1] if hits else None
 
     def show_selection(self):
