@@ -33,10 +33,11 @@ COLORS = ["#e03131", "#f08c00", "#fcc419", "#2f9e44",
 WIDTH_NAMES = ["Fino", "Médio", "Grosso"]
 # tamanhos iniciais e presets (Fino/Medio/Grosso) por ferramenta
 DEFAULT_SIZE = 4
-TOOL_SIZES = {"marker": 16, "text": 24, "eraser": 12, "laser": 14}
+TOOL_SIZES = {"marker": 16, "text": 24, "eraser": 12, "laser": 14, "blur": 12}  # blur: tamanho do bloco
 PRESETS = {"text": (16, 24, 36), "eraser": (6, 12, 24)}
 # limites e passo do Ctrl+scroll: (min, max, passo)
-SIZE_LIMITS = {"text": (8, 200, 2), "marker": (2, 120, 2), "eraser": (2, 200, 2), "laser": (2, 120, 2)}
+SIZE_LIMITS = {"text": (8, 200, 2), "marker": (2, 120, 2), "eraser": (2, 200, 2), "laser": (2, 120, 2),
+               "blur": (4, 60, 2)}
 DEFAULT_LIMITS = (1, 80, 1)
 ROT_STEP = 15  # graus por passo (Shift+scroll e Shift ao girar)
 BG_PRESETS = [("Branco", "#ffffff"), ("Escuro", "#1e1e1e"), ("Verde", "#0b8f3c")]
@@ -56,6 +57,7 @@ TOOLS = [  # (id, rotulo, tecla)
     ("marker", "▬  Marca-texto", "m"),
     ("snip", "✂  Print da área", "s"),
     ("picker", "◐  Conta-gotas", "i"),
+    ("blur", "▒  Embaçar (censurar)", "b"),
 ]
 
 # atalhos numericos e extras, iguais aos do Excalidraw
@@ -96,6 +98,18 @@ def _monitor_win():
     user32.GetMonitorInfoW(hmon, ctypes.byref(info))
     r = info.rcMonitor
     return r.left, r.top, r.right, r.bottom
+
+
+# ----------------------------------------------------------------- embacar
+def blur_region(img, block):
+    """Pixeliza em blocos de `block` px e suaviza: ilegivel, mas com cara de desfoque."""
+    from PIL import Image, ImageFilter
+    w, h = img.size
+    block = max(2, min(int(block), max(2, min(w, h) // 2)))
+    small = img.convert("RGB").resize((max(1, w // block), max(1, h // block)),
+                                      Image.Resampling.BILINEAR)
+    mosaico = small.resize((w, h), Image.Resampling.NEAREST)
+    return ImageTk.PhotoImage(mosaico.filter(ImageFilter.GaussianBlur(block / 2)))
 
 
 # ----------------------------------------------------------------- erros
@@ -237,6 +251,8 @@ class Overdraw:
         self.text_widget = None
         self.text_pos = None
         self.shot = None
+        self.shot_img = None  # captura original (PIL), usada pelo embacador
+        self.blur_item = None  # retangulo tracejado enquanto arrasta
         self.prev_tool = "pen"  # ferramenta de antes do conta-gotas
         self.sidebar_visible = True
 
@@ -331,7 +347,8 @@ class Overdraw:
         for w, b in zip(self.presets(), self.width_btns):
             b.configure(bg=PANEL_ACTIVE if w == self.width else PANEL_BTN)
         kind = "TAMANHO DO TEXTO" if self.tool == "text" else \
-               "TAMANHO DA BORRACHA" if self.tool == "eraser" else "ESPESSURA"
+               "TAMANHO DA BORRACHA" if self.tool == "eraser" else \
+               "TAMANHO DO BLOCO" if self.tool == "blur" else "ESPESSURA"
         if self.tool in PRESETS:
             self.size_lbl.pack(fill="x", pady=(8, 2), before=self.fill_btn)
             self.size_row.pack(fill="x", before=self.fill_btn)
@@ -461,6 +478,9 @@ class Overdraw:
         if self.tool == "text":
             c.create_text(px + 14, py, text="Aa", fill=self.color, anchor="w",
                           font=(UI_FONT, w), tags="preview")
+        elif self.tool == "blur":
+            c.create_rectangle(px - w, py - w, px + w, py + w, outline="#e03131", width=2,
+                               tags="preview")
         else:
             r = max(w / 2, 1)
             c.create_oval(px - r, py - r, px + r, py + r, tags="preview",
@@ -562,6 +582,7 @@ class Overdraw:
         x0, y0, x1, y1 = active_monitor_rect()
         img = ImageGrab.grab(bbox=(x0, y0, x1, y1), all_screens=True)
         self.shot = ImageTk.PhotoImage(img)
+        self.shot_img = img
         self.clear(record=False)
         self.history, self.hidx = [[]], 0
         self.set_bg(self.bg_color)
@@ -657,7 +678,7 @@ class Overdraw:
     def add(self, kind, coords, **opts):
         fn = {"line": self.canvas.create_line, "rect": self.canvas.create_rectangle,
               "oval": self.canvas.create_oval, "poly": self.canvas.create_polygon,
-              "text": self.canvas.create_text}[kind]
+              "text": self.canvas.create_text, "blur": self.canvas.create_image}[kind]
         iid = fn(*coords, **opts, tags="obj")
         self.meta[iid] = (kind, opts)
         return iid
@@ -739,6 +760,9 @@ class Overdraw:
                                                           dash=(5, 3), tags="snip")
         elif t == "picker":
             self.pick_pixel(x, y)
+        elif t == "blur":
+            self.blur_item = self.canvas.create_rectangle(x, y, x, y, outline="#e03131", width=2,
+                                                          dash=(5, 3), tags="blurbox")
         elif t == "eraser":
             self.erase_at(x, y)
         elif t == "text":
@@ -768,6 +792,8 @@ class Overdraw:
             self.laser_extend(x, y)
         elif t == "snip" and self.snip_item:
             self.canvas.coords(self.snip_item, *self.start, x, y)
+        elif t == "blur" and self.blur_item:
+            self.canvas.coords(self.blur_item, *self.start, x, y)
         elif t == "eraser":
             self.erase_at(x, y)
         self.last = (x, y)
@@ -779,6 +805,9 @@ class Overdraw:
             return
         if t == "snip" and self.snip_item:
             self.finish_snip(e.x, e.y)
+            return
+        if t == "blur" and self.blur_item:
+            self.finish_blur(e.x, e.y)
             return
         if self.cur:
             x0, y0 = self.start
@@ -800,6 +829,24 @@ class Overdraw:
 
     erased = False
 
+    def finish_blur(self, x, y):
+        """Cola, por cima da regiao arrastada, a captura original pixelizada. Nao da para
+        mover depois (o conteudo e da posicao original); desfaz com Ctrl+Z ou a borracha."""
+        x0, y0 = self.start
+        self.canvas.delete(self.blur_item)
+        self.blur_item = None
+        if self.bg_color is not None or self.shot_img is None:
+            self.toast("Embaçar só funciona sobre a tela capturada (Fundo: Tela)")
+            return
+        W, H = self.shot_img.size
+        left, top = max(0, int(min(x0, x))), max(0, int(min(y0, y)))
+        right, bottom = min(W, int(max(x0, x))), min(H, int(max(y0, y)))
+        if right - left < 6 or bottom - top < 6:
+            return
+        foto = blur_region(self.shot_img.crop((left, top, right, bottom)), self.width)
+        self.add("blur", [left, top], image=foto, anchor="nw")
+        self.checkpoint()
+
     def pick_pixel(self, x, y):
         """Conta-gotas: a cor do pixel clicado (como aparece na tela, com os desenhos) vira a
         cor ativa, e a ferramenta volta para a que estava em uso antes."""
@@ -812,7 +859,7 @@ class Overdraw:
 
     def item_at(self, x, y):
         hits = [i for i in self.canvas.find_overlapping(x - 5, y - 5, x + 5, y + 5)
-                if "obj" in self.canvas.gettags(i)]
+                if "obj" in self.canvas.gettags(i) and self.meta.get(i, ("",))[0] != "blur"]
         return hits[-1] if hits else None
 
     def show_selection(self):
