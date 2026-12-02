@@ -322,6 +322,11 @@ class Overdraw:
         self.fill_btn = btn(self.side, "", self.toggle_fill)
         self.fill_btn.pack(fill="x", pady=(6, 0))
 
+        row = tk.Frame(self.side, bg=PANEL)
+        row.pack(fill="x", pady=(6, 0))
+        btn(row, "Desfazer  Ctrl+Z", self.undo).pack(side="left", expand=True, fill="x", padx=(0, 1))
+        btn(row, "Refazer  Ctrl+Y", self.redo).pack(side="left", expand=True, fill="x", padx=(1, 0))
+
         label("FUNDO")
         row = tk.Frame(self.side, bg=PANEL)
         row.pack(fill="x")
@@ -628,9 +633,10 @@ class Overdraw:
         c.bind("<Key>", self.on_text_key)
         r = self.root
         r.bind("<Escape>", lambda e: self.on_escape())
-        r.bind("<Control-z>", lambda e: self.undo())
-        r.bind("<Control-y>", lambda e: self.redo())
-        r.bind("<Control-Z>", lambda e: self.redo())
+        for k in ("z", "Z"):  # Z maiusculo: Caps Lock ligado ou Shift
+            r.bind(f"<Control-{k}>", self.undo_key)
+        for k in ("y", "Y"):
+            r.bind(f"<Control-{k}>", lambda e: self.redo() or "break")
         r.bind("<Control-s>", lambda e: self.save())
         r.bind("<Control-c>", lambda e: self.on_copy())
         r.bind("<Control-C>", lambda e: self.copy_all())  # Ctrl+Shift+C: copiar print
@@ -1310,6 +1316,14 @@ class Overdraw:
         if self.hidx > 0:
             self.hidx -= 1
             self.restore(self.history[self.hidx])
+
+    def undo_key(self, e):
+        # Ctrl+Shift+Z refaz, Ctrl+Z desfaz (Caps Lock nao muda o resultado)
+        if e.state & 0x1:
+            self.redo()
+        else:
+            self.undo()
+        return "break"
 
     def redo(self):
         if self.hidx < len(self.history) - 1:
