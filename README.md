@@ -4,13 +4,13 @@
 
 **Desenhe por cima da tela com um atalho.**
 
-Ferramenta de anotações estilo Excalidraw para Windows: aperte F8, a tela é congelada e você desenha em cima, sem abrir outro programa.
+Na reunião, na aula ou no suporte: aperte `F8`, circule o que importa e todo mundo entende na hora. Anotações estilo Excalidraw por cima de qualquer tela do Windows, sem abrir outro programa.
 
 ![Python](https://img.shields.io/badge/Python-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Tkinter](https://img.shields.io/badge/Tkinter-FF6F00?style=flat-square)
 ![Windows](https://img.shields.io/badge/Windows-0078D6?style=flat-square&logo=windows&logoColor=white)
 
-[Funcionalidades](#funcionalidades) · [Como funciona](#como-funciona) · [Desenvolvimento](#desenvolvimento-local)
+[Onde usar](#onde-usar) · [Funcionalidades](#funcionalidades) · [Como funciona](#como-funciona) · [Desenvolvimento](#desenvolvimento-local)
 
 ![Overdraw: desenhe por cima da sua tela](docs/img/banner.png)
 
@@ -23,6 +23,20 @@ Ferramenta de anotações estilo Excalidraw para Windows: aperte F8, a tela é c
 O Overdraw (arquivo `overdraw.py`) captura a tela no momento em que o atalho global é acionado e abre uma camada de desenho por cima dela. Dá para riscar, apontar e explicar algo na própria tela e salvar o resultado em PNG, útil em reuniões, apresentações e suporte.
 
 Funciona no **Windows**, em Python com Tkinter. Avisa na bandeja quando sai uma versão nova.
+
+## Onde usar
+
+Sabe quando você está compartilhando a tela e fala "olha aqui... não, mais pra baixo... essa linha aí"? O Overdraw resolve isso: aperte `F8`, circule o que importa e todo mundo na chamada vê na hora.
+
+![Onde usar o Overdraw: reuniões, aulas, suporte e dados sensíveis](docs/img/usos.png)
+
+| Situação | Como o Overdraw ajuda |
+| --- | --- |
+| Reuniões e videochamadas (Teams, Meet, Zoom) | Com a tela compartilhada, aperte `F8` e circule, sublinhe ou aponte com seta. O laser (`K`) some sozinho, então dá para ir apontando sem precisar apagar |
+| Apresentações e aulas | O fundo liso (branco, escuro ou verde) vira quadro ou lousa na hora, e o cronômetro (`Ctrl+T`) ajuda a controlar o tempo de fala |
+| Suporte e tutoriais | Marque o botão certo com seta e texto, selecione a área com `S` e cole o print direto no chat, sem salvar arquivo |
+| Dados sensíveis na tela | Antes de compartilhar ou tirar print, embace (`B`) e-mail, valores ou nomes que não podem aparecer |
+| Revisão de telas e relatórios | Marque os ajustes em cima do dashboard, do site ou da planilha e mande o PNG para quem vai corrigir |
 
 ## Funcionalidades
 
@@ -68,7 +82,8 @@ Os atalhos das ferramentas seguem o Excalidraw (a tecla e o número aparecem em 
 | Embaçar (censurar) | `B`: arraste sobre a área e ela fica pixelada e borrada. `Ctrl+scroll` muda o tamanho do bloco. Só funciona com o fundo "Tela"; não dá para mover depois, mas dá para desfazer ou apagar com a borracha |
 | Conta-gotas | `I`: clique em qualquer ponto da tela e a cor dele vira a cor ativa; a ferramenta volta para a que estava em uso |
 
-Outros atalhos:
+<details>
+<summary><b>Outros atalhos</b></summary>
 
 | Tecla | Ação |
 | --- | --- |
@@ -92,6 +107,8 @@ Outros atalhos:
 | Bolinha da seleção | Arraste para girar a forma (com `Shift`, de 15° em 15°) |
 | Quadrados da seleção | Arraste para mudar a largura e a altura da forma |
 | Clicar numa cor | Com uma forma selecionada, muda a cor dela |
+
+</details>
 
 ![Passo a passo: abrir com F8, desenhar e salvar em PNG](docs/img/passos.png)
 
