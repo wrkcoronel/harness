@@ -12,7 +12,7 @@ Na reunião, na aula ou no suporte: aperte `F8`, circule o que importa e todo mu
 
 [Onde usar](#onde-usar) · [Funcionalidades](#funcionalidades) · [Como funciona](#como-funciona) · [Desenvolvimento](#desenvolvimento-local)
 
-![Overdraw: desenhe por cima da sua tela](docs/img/banner.png)
+![Overdraw: desenhe por cima da sua tela](docs/img/banner-v2.png)
 
 </div>
 
@@ -28,7 +28,7 @@ Funciona no **Windows**, em Python com Tkinter. Avisa na bandeja quando sai uma 
 
 Sabe quando você está compartilhando a tela e fala "olha aqui... não, mais pra baixo... essa linha aí"? O Overdraw resolve isso: aperte `F8`, circule o que importa e todo mundo na chamada vê na hora.
 
-![Onde usar o Overdraw: reuniões, aulas, suporte e dados sensíveis](docs/img/usos.png)
+![Onde usar o Overdraw: reuniões, aulas, suporte e dados sensíveis](docs/img/usos-v2.png)
 
 | Situação | Como o Overdraw ajuda |
 | --- | --- |
@@ -51,7 +51,7 @@ Sabe quando você está compartilhando a tela e fala "olha aqui... não, mais pr
 | Desfazer e refazer | `Ctrl+Z` e `Ctrl+Y` |
 | Salvar | Exportar o desenho em PNG, sem a barra lateral |
 
-![Ferramentas, cores, fundo e ações do Overdraw](docs/img/recursos.png)
+![Ferramentas, cores, fundo e ações do Overdraw](docs/img/recursos-v2.png)
 
 ## Como funciona
 
@@ -110,7 +110,7 @@ Os atalhos das ferramentas seguem o Excalidraw (a tecla e o número aparecem em 
 
 </details>
 
-![Passo a passo: abrir com F8, desenhar e salvar em PNG](docs/img/passos.png)
+![Passo a passo: abrir com F8, desenhar e salvar em PNG](docs/img/passos-v2.png)
 
 ## Desenvolvimento local
 
